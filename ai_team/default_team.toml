@@ -49,6 +49,13 @@ model = "claude-sonnet-5-5-medium"
 strengths = { code = 0.83, architecture = 0.73, analysis = 0.73, research = 0.6, writing = 0.78, review = 0.78, long_context = 0.7 }
 
 [[worker]]
+id = "copilot-auto"
+label = "GitHub Copilot (Auto)"
+adapter = "copilot"
+model = "auto"
+strengths = { code = 0.9, architecture = 0.82, analysis = 0.85, research = 0.75, writing = 0.78, review = 0.88, long_context = 0.85 }
+
+[[worker]]
 id = "codex"
 label = "Codex (ChatGPT subscription)"
 adapter = "codex"

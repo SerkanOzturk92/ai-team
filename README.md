@@ -29,6 +29,7 @@ Leader synthesises → report.md
 |---|---|---|
 | Claude Pro/Max | `claude` (Claude Code) | ✅ works |
 | Google AI / Antigravity | `agy` (Antigravity CLI): Gemini 4 plus the Claude models on the Antigravity quota | ✅ works, remaining quota is read |
+| GitHub Copilot | `copilot` | ✅ works, remaining quota is not exposed by the CLI |
 | ChatGPT | `codex` | ⏳ adapter stub, not tested yet |
 | Gemini CLI (`gemini`) | — | ❌ personal Google login is no longer supported; Gemini is used through Antigravity |
 

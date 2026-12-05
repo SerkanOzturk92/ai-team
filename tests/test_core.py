@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_team.adapters import AntigravityAdapter, ClaudeAdapter, _run, parse_quota
+from ai_team.adapters import AntigravityAdapter, ClaudeAdapter, CopilotAdapter, _run, parse_quota
 from ai_team.config import ConfigError, load_config, parse_config
 from ai_team.plan import PlanError, parse_plan
 from ai_team.router import Router
@@ -157,6 +157,34 @@ def test_agy_adapter_success_and_plan_mode(tmp_path):
     assert r.ok and r.text == "answer"
     assert seen["cmd"][seen["cmd"].index("--mode") + 1] == "plan"
     assert seen["cmd"][-2:] == ["-p", "p"]
+
+
+def test_copilot_adapter_parses_jsonl_and_plan_mode(tmp_path):
+    seen = {}
+    output = "\n".join([
+        '{"type":"session.start","data":{}}',
+        '{"type":"assistant.message","data":{"content":"COPILOT_ANSWER"}}',
+        '{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}',
+    ])
+
+    def runner(cmd, stdin, cwd, timeout):
+        seen["cmd"] = cmd
+        return _cp(output)
+
+    r = CopilotAdapter(runner, binary="copilot").run("p", "auto", tmp_path)
+    assert r.ok and r.text == "COPILOT_ANSWER"
+    assert r.usage == {"premiumRequests": 1}
+    assert seen["cmd"][seen["cmd"].index("--mode") + 1] == "plan"
+    assert seen["cmd"][seen["cmd"].index("-p") + 1] == "p"
+
+
+def test_copilot_adapter_handles_nonzero_result(tmp_path):
+    output = '{"type":"result","exitCode":1,"usage":{}}\n'
+    r = CopilotAdapter(lambda *a: _cp(output, stderr="authentication failed"), binary="copilot").run(
+        "p", "auto", tmp_path
+    )
+    assert not r.ok
+    assert "authentication failed" in r.error
 
 
 def test_agy_long_prompt_goes_to_own_folder_and_is_deleted(tmp_path, monkeypatch):

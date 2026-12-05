@@ -273,6 +273,97 @@ class AntigravityAdapter:
         return RunResult(True, text, structured, duration_s=duration, usage=dict(d.get("usage") or {}))
 
 
+class CopilotAdapter:
+    """GitHub Copilot CLI (`copilot -p`)."""
+
+    name = "copilot"
+
+    def __init__(self, runner: Runner = _run, binary: str | None = None):
+        self._runner = runner
+        self._binary = binary or shutil.which("copilot")
+
+    def status(self, check_login: bool = False) -> Status:
+        if not self._binary:
+            return Status(False, None, "copilot CLI not found")
+        if not check_login:
+            return Status(True, None, self._binary)
+        r = self.run("Reply with OK only.", "auto", Path.cwd(), timeout_s=120)
+        return Status(True, r.ok, "logged in" if r.ok else f"test failed: {r.error[:200]}")
+
+    def quota(self) -> dict[str, float] | None:
+        return None  # Copilot CLI does not expose a stable remaining-quota percentage.
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+        if not self._binary:
+            return RunResult(False, error="copilot CLI is not installed")
+        if schema is not None:
+            prompt += (
+                "\n\nAnswer ONLY with a single JSON object matching this JSON schema, with no other text:\n"
+                + json.dumps(schema, ensure_ascii=False)
+            )
+        tmp = None
+        extra_dirs: list[str] = []
+        if len(prompt) > MAX_ARG_PROMPT:
+            prompt_dir = data_dir() / "prompts"
+            prompt_dir.mkdir(parents=True, exist_ok=True)
+            extra_dirs = ["--add-dir", str(prompt_dir)]
+            tmp = tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", suffix=".md", prefix="prompt-", dir=prompt_dir, delete=False
+            )
+            tmp.write(prompt)
+            tmp.close()
+            prompt = (
+                f"Your full instructions are in this file: {tmp.name}\n"
+                "Read the whole file first, then carry out the task it describes completely."
+            )
+        cmd = [
+            self._binary, "-p", prompt, "--model", model or "auto",
+            "--mode", "plan" if read_only else "interactive",
+            "--no-auto-update", "--no-color", "--output-format", "json",
+            "-C", str(workdir),
+        ]
+        cmd += extra_dirs
+        t0 = time.monotonic()
+        try:
+            p = self._runner(cmd, None, Path(workdir), timeout_s)
+        except subprocess.TimeoutExpired:
+            return RunResult(False, error=f"timed out ({timeout_s} s)", duration_s=time.monotonic() - t0)
+        except OSError as e:
+            return RunResult(False, error=f"could not start copilot: {e}", duration_s=time.monotonic() - t0)
+        finally:
+            if tmp is not None:
+                Path(tmp.name).unlink(missing_ok=True)
+        duration = time.monotonic() - t0
+        messages: list[str] = []
+        result_usage: dict = {}
+        exit_code = p.returncode
+        for line in (p.stdout or "").splitlines():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "assistant.message":
+                content = event.get("data", {}).get("content")
+                if isinstance(content, str) and content:
+                    messages.append(content)
+            elif event.get("type") == "result":
+                exit_code = int(event.get("exitCode", exit_code))
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    result_usage = usage
+        text = "\n".join(messages).strip()
+        if p.returncode != 0 or exit_code != 0:
+            err = (p.stderr or text or "copilot returned a non-zero exit code").strip()
+            return RunResult(False, text, error=err[:2000], rate_limited=_is_rate_limited(p.stderr, err),
+                             duration_s=duration, usage=result_usage)
+        if not text:
+            err = (p.stderr or "empty output").strip()
+            return RunResult(False, error=err[:2000], rate_limited=_is_rate_limited(p.stderr),
+                             duration_s=duration, usage=result_usage)
+        structured = find_json(text) if schema is not None else None
+        return RunResult(True, text, structured, duration_s=duration, usage=result_usage)
+
+
 def parse_quota(text: str) -> dict[str, float] | None:
     """`agy usage` lines: <group>\\t<window>\\t<percent>%\\t<reset time>.
 
@@ -317,4 +408,9 @@ class CodexAdapter:
 
 
 def default_adapters() -> dict[str, Adapter]:
-    return {"claude": ClaudeAdapter(), "agy": AntigravityAdapter(), "codex": CodexAdapter()}
+    return {
+        "claude": ClaudeAdapter(),
+        "agy": AntigravityAdapter(),
+        "copilot": CopilotAdapter(),
+        "codex": CodexAdapter(),
+    }
