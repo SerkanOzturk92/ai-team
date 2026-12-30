@@ -23,6 +23,7 @@ from . import workspace
 
 HELP = """Commands:
   /ask QUESTION    ask the leader directly about the project, or about your last job or question (no plan)
+  /act on|off      let the leader use the terminal and change files when you /ask; off by default
   /memo            list draft notes waiting for approval
   /approve 3 4     approve notes (or: /approve all)
   /reject 5        reject notes
@@ -65,6 +66,7 @@ class Session:
         self.store = Store(data_dir())
         self.project: str | None = None
         self.write = False
+        self.act = False
         self.last_run: str | None = None  # what /ask refers to
 
     def banner(self) -> None:
@@ -113,6 +115,12 @@ class Session:
             return False
         if cmd == "/help":
             self.say(HELP)
+        elif cmd == "/act":
+            value = rest.strip().lower()
+            if value in ("on", "off"):
+                self.act = value == "on"
+            self.say("With /ask the leader can run commands and change files directly in the project." if self.act
+                     else "With /ask the leader only reads. Turn on: /act on")
         elif cmd == "/ask":
             self.ask_leader(rest.strip())
         elif cmd == "/memo":
@@ -184,7 +192,7 @@ class Session:
         orch = Orchestrator(self.config, self.adapters, self.store,
                             Router(self.config, self.adapters, query_quota=False), notify=self.say)
         try:
-            self.say("\n" + orch.ask(question, self.project, self.last_run))
+            self.say("\n" + orch.ask(question, self.project, self.last_run, self.act))
             self.last_run = orch.run_id
         except KeyboardInterrupt:
             self.say("\n⛔ Stopped.")

@@ -31,7 +31,7 @@
         <div class="modes" role="radiogroup" aria-label="What to send">
           <label title="The leader plans the work, you approve it, agents do it">
             <input type="radio" name="mode" value="job" checked> Job for the team</label>
-          <label title="The leader reads the project and answers; nothing else runs">
+          <label title="The leader answers itself, without a plan or other agents">
             <input type="radio" name="mode" value="ask" id="modeAsk"> Question to the leader</label>
           <span class="muted small" id="about"></span>
         </div>
@@ -43,6 +43,8 @@
           <button type="button" id="browse">Browse</button>
           <label id="writeLabel" title="Agents edit an isolated copy; nothing reaches the project until you apply it">
             <input type="checkbox" id="write"> Allow code changes</label>
+          <label id="actLabel" title="The leader works directly in the real project folder, not in a copy">
+            <input type="checkbox" id="act"> Allow terminal and file changes</label>
           <button class="primary" id="send">Start</button>
         </div>
       </form>

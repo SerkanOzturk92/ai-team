@@ -68,6 +68,8 @@ def _event_line(e) -> str | None:
         return f"⏭ {d.get('task')} skipped (dependency {d.get('because')} failed)"
     if k == "plan":
         return f"🗺 plan ready: {d.get('task_count')} task(s) from {d.get('leader')}"
+    if k == "leader_may_act":
+        return f"⌨ leader may run commands and change files ({d.get('worker')})"
     if k.startswith("leader_"):
         return f"👑 leader {k[7:]} ({d.get('worker')})" + ("" if d.get("ok", True) else " failed")
     if k == "memo_written":

@@ -77,7 +77,10 @@ Brave or Chromium it opens as its own window, otherwise as a tab in your default
 - It listens on `127.0.0.1` only, and every request needs the key in the address
   it prints. Do not share that address.
 - Choose **Question to the leader** to ask instead of starting a job. The leader reads the project
-  (read-only) and answers; with a job open, the question is about that job, even while it waits for approval.
+  and answers; with a job open, the question is about that job, even while it waits for approval.
+- The leader only reads, unless you tick **Allow terminal and file changes** (`ai-team ask --act`, `/act on`).
+  Then it can run commands and create, change or delete files **directly in the project**, not in a worktree.
+  This needs Claude Code as the leader; its `auto` permission mode checks each action and can refuse one.
 - One job runs at a time. Closing the window does not stop a job; the **Quit**
   button or `Ctrl+C` in the terminal does.
 - On a remote machine: `ai-team ui --no-open --port 8787` there,

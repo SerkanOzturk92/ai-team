@@ -136,7 +136,7 @@ def cmd_ask(args) -> int:
         orch = Orchestrator(config, adapters, store, Router(config, adapters, query_quota=False),
                             notify=lambda m: print(m, file=sys.stderr))
         try:
-            print(orch.ask(question, project, args.run))
+            print(orch.ask(question, project, args.run, args.act))
         except KeyboardInterrupt:
             print("\n⛔ Stopped.", file=sys.stderr)
             return 130
@@ -316,8 +316,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "their patches afterwards (needs --project at a git repository root)")
     r.set_defaults(func=cmd_run)
 
-    a = sub.add_parser("ask", help="ask the leader a question about a project or a past job (read-only, no plan)")
+    a = sub.add_parser("ask", help="ask the leader about a project or a past job, without a plan (read-only unless --act)")
     a.add_argument("question", nargs="+")
+    a.add_argument("--act", action="store_true",
+                   help="let the leader run commands and create, change or delete files directly in the project")
     where = a.add_mutually_exclusive_group()
     where.add_argument("--project", help="project folder the leader may read")
     where.add_argument("--run", help="ask about this job, or continue this conversation")

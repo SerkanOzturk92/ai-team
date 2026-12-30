@@ -15,9 +15,10 @@ class FakeAdapter:
     """Mimics an adapter without calling a real CLI."""
 
     def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0, memo=False,
-                 can_write=False, on_run=None):
+                 can_write=False, on_run=None, can_act=False):
         self.name = name
         self.can_write = can_write
+        self.can_act = can_act
         self.on_run = on_run  # on_run(workdir, prompt, read_only): e.g. edit files like a writing agent
         self.respond = respond or (lambda prompt, model, schema: RunResult(True, f"{name}:{model} output"))
         self._installed = installed
@@ -38,11 +39,11 @@ class FakeAdapter:
     def memo_tools(self):
         return self.memo
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None, commands=False):
         with self._lock:
             self.concurrent += 1
             self.max_concurrent = max(self.max_concurrent, self.concurrent)
-            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only,
+            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only, "commands": commands,
                                "memo_env": memo_env, "workdir": Path(workdir)})
         try:
             time.sleep(self.delay)

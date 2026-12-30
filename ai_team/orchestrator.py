@@ -92,8 +92,11 @@ class Orchestrator:
             raise
 
     # ------------------------------------------------------------------ questions
-    def ask(self, question: str, project: str | None = None, run_id: str | None = None) -> str:
-        """The leader answers a question itself: no plan, no agents, read-only.
+    def ask(self, question: str, project: str | None = None, run_id: str | None = None, act: bool = False) -> str:
+        """The leader answers a question itself: no plan, no agents.
+
+        Read-only, unless the user allows it to act: then it can run commands and change files,
+        directly in the project folder (not in an isolated copy).
 
         With run_id the question is about that job (or continues that conversation) and uses its project;
         otherwise a new conversation is recorded. Returns the answer.
@@ -116,8 +119,8 @@ class Orchestrator:
             if project and not Path(project).is_dir():
                 raise TeamError(f"Project folder not found: {project}")
             approved = [m["content"] for m in self.store.memos("approved")]
-            prompt = prompts.question_prompt(question, project, approved, history, self._job_context(run))
-            r, leader = self._run_leader(run_id, prompt, None, "answering", Path(project) if project else None)
+            prompt = prompts.question_prompt(question, project, approved, history, self._job_context(run), act)
+            r, leader = self._run_leader(run_id, prompt, None, "answering", Path(project) if project else None, act)
             if not r.text.strip():
                 raise TeamError("The leader returned an empty answer.")
             self.store.finish_question(mid, "answered", r.text, leader.id)
@@ -150,8 +153,15 @@ class Orchestrator:
 
     # ------------------------------------------------------------------ planning
     def _run_leader(self, run_id: str, prompt: str, schema: dict | None, stage: str,
-                    workdir: Path | None = None) -> tuple[RunResult, Worker]:
+                    workdir: Path | None = None, act: bool = False) -> tuple[RunResult, Worker]:
         leaders = self.router.leader_order()
+        if act:
+            # only one: a second leader would repeat what the first already did before it failed
+            leaders = [w for w in leaders if getattr(self.adapters.get(w.adapter), "can_act", False)][:1]
+            if not leaders:
+                raise TeamError("No usable leader can run commands (this needs Claude Code). "
+                                "Ask without the terminal permission.")
+            self.store.event(run_id, "leader_may_act", worker=leaders[0].id, workdir=str(workdir or ""))
         if not leaders:
             raise TeamError("No usable leader model (check with: ai-team doctor).")
         last_error = ""
@@ -159,7 +169,7 @@ class Orchestrator:
             self.notify(f"🧭 Leader ({leader.label}) {stage}...")
             r = self._with_heartbeat(f"leader {stage}",
                                      lambda: self._safe_run(leader, prompt, workdir or self.store.run_dir(run_id),
-                                                            schema))
+                                                            schema, act=act))
             self.store.event(run_id, f"leader_{stage}", worker=leader.id, ok=r.ok, error=r.error,
                              duration_s=round(r.duration_s, 1), cost_usd=r.cost_usd)
             if r.ok:
@@ -507,15 +517,16 @@ class Orchestrator:
         }
 
     def _safe_run(self, worker: Worker, prompt: str, workdir: Path, schema: dict | None,
-                  memo_env: dict[str, str] | None = None, read_only: bool = True) -> RunResult:
+                  memo_env: dict[str, str] | None = None, read_only: bool = True,
+                  act: bool = False) -> RunResult:
         """An unexpected adapter exception must not prevent falling back to the next worker."""
         try:
             adapter = self.adapters[worker.adapter]
         except KeyError:
             return RunResult(False, error=f"no adapter '{worker.adapter}' for {worker.id}")
         try:
-            return adapter.run(prompt, worker.model, workdir, read_only, schema, self.config.limits.task_timeout_s,
-                               memo_env)
+            return adapter.run(prompt, worker.model, workdir, read_only and not act, schema,
+                               self.config.limits.task_timeout_s, memo_env, **({"commands": True} if act else {}))
         except Exception as e:
             return RunResult(False, error=f"adapter error: {type(e).__name__}: {e}")
 

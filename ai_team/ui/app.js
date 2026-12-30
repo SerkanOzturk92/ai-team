@@ -298,7 +298,7 @@ function message(m) {
   const body = m.status === "answered" ? [markdown(m.answer), el("p", { className: "small muted" },
       `${state.team.find((w) => w.id === m.worker)?.label || m.worker} · ${duration(m.created_at, m.finished_at)}`)]
     : m.status === "failed" ? [`No answer: ${m.error}`]
-    : run.answering && last ? ["The leader is reading and answering… ", clock(m.created_at)]
+    : run.answering && last ? ["The leader is working on it… ", clock(m.created_at)]
     : ["No answer yet. The question was asked elsewhere, or the program was closed before the answer."];
   return [el("div", { className: "request" }, m.question),
     el("div", { className: "box" + (m.status === "failed" ? " error" : "") }, body)];
@@ -314,6 +314,7 @@ function drawComposer() {
   $("send").disabled = !!active && !active.done;
   $("send").title = !$("send").disabled ? "" : ask ? "The leader is still answering" : "The team is working on a job";
   $("writeLabel").hidden = ask;
+  $("actLabel").hidden = !ask;
   $("project").hidden = $("browse").hidden = ask && !!selected; // the run already has its project
   $("about").textContent = ask && selected ? "About the open job and its project. Use “+ New job” to ask about another project." : "";
   $("request").placeholder = ask ? "Ask the leader about the project. Enter sends, Shift+Enter adds a line."
@@ -449,7 +450,7 @@ $("composer").onsubmit = async (e) => {
   $("send").disabled = true;
   try {
     const text = $("request").value, project = $("project").value, about = selected;
-    if (askMode()) await api("questions", { question: text, project, run_id: about });
+    if (askMode()) await api("questions", { question: text, project, run_id: about, act: $("act").checked });
     else await api("jobs", { request: text, project, write: $("write").checked });
     $("request").value = "";
     if (!askMode() || !about) {
@@ -488,5 +489,7 @@ $("quit").onclick = () => confirmDialog("Quit AI Team?", state?.job && !state.jo
   return null;
 });
 
+$("act").checked = localStorage.getItem("act") === "1";
+$("act").onchange = () => localStorage.setItem("act", $("act").checked ? "1" : "0");
 drawComposer();
 poll();

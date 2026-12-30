@@ -327,3 +327,26 @@ def test_a_failed_and_a_stopped_question_are_recorded(make):
     release.set()
     run = api(f"runs/{run_id}")
     assert run["status"] == "cancelled" and run["messages"][0]["error"] == "stopped by user"
+
+
+def test_the_leader_acts_only_when_allowed_and_never_twice(make, tmp_path):
+    api = make(_asking, can_act=True)
+    api("questions", {"question": "q", "project": str(tmp_path)})
+    run_id = api.until(answered)["question"]["run_id"]
+    api("questions", {"question": "save it", "run_id": run_id, "act": True})
+    api.until(answered)
+    first, second = _questions(api)
+    assert first["read_only"] and not first["commands"] and "NOT change" in first["prompt"]
+    assert second["commands"] and not second["read_only"] and "allowed you to use the terminal" in second["prompt"]
+    assert any("may run commands" in e["text"] for e in api(f"runs/{run_id}")["events"])
+
+    failing = make(lambda p, m, s: RunResult(False, error="crashed half way"), can_act=True)
+    failing("questions", {"question": "do it", "act": True})
+    assert "crashed" in failing.until(answered)["question"]["error"]
+    assert len(_questions(failing)) == 1
+
+
+def test_a_leader_without_a_terminal_refuses_to_act(make):
+    api = make(_asking)
+    api("questions", {"question": "do it", "act": True})
+    assert "Claude Code" in api.until(answered)["question"]["error"] and _questions(api) == []

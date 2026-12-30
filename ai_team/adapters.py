@@ -177,6 +177,8 @@ class ClaudeAdapter:
     # --tools without Bash + acceptEdits: edits are auto-accepted only inside the
     # working directory; anything else would need a prompt, which headless mode denies
     can_write = True
+    # run(commands=True): a terminal and file changes, each action checked by the CLI's own 'auto' permission mode
+    can_act = True
 
     def __init__(self, runner: Runner = _run, binary: str | None = None):
         self._runner = runner
@@ -196,13 +198,16 @@ class ClaudeAdapter:
     def memo_tools(self) -> bool:
         return bool(self._binary)  # the MCP server is passed per run with --mcp-config
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None):
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None, commands=False):
         if not self._binary:
             return RunResult(False, error="claude CLI is not installed")
         cmd = [self._binary, "-p", "--output-format", "json", "--no-session-persistence"]
         if model:
             cmd += ["--model", model]
-        if read_only:
+        if commands:
+            shells = "Bash,PowerShell" if os.name == "nt" else "Bash"
+            cmd += ["--tools", f"Read,Glob,Grep,Edit,Write,{shells}", "--permission-mode", "auto"]
+        elif read_only:
             cmd += ["--tools", "Read,Glob,Grep"]
         else:  # file edits inside the working directory; still no shell commands
             cmd += ["--tools", "Read,Glob,Grep,Edit,Write", "--permission-mode", "acceptEdits"]

@@ -294,7 +294,7 @@ class App:
         finally:
             job.done = True
 
-    def ask(self, question: str, project: str, run_id: str | None) -> None:
+    def ask(self, question: str, project: str, run_id: str | None, act: bool = False) -> None:
         question = question.strip()
         if not question:
             raise ApiError("Write a question first.")
@@ -309,17 +309,17 @@ class App:
             if self.job and self.job.stopping and not self.job.done:
                 raise ApiError("The job is still stopping. Try again in a moment.", 409)
             q = self.question = Job(question, folder)
-            q.thread = threading.Thread(target=self._answer, args=(q, run_id), daemon=True)
+            q.thread = threading.Thread(target=self._answer, args=(q, run_id, act), daemon=True)
             q.thread.start()
 
-    def _answer(self, q: Job, run_id: str | None) -> None:
+    def _answer(self, q: Job, run_id: str | None, act: bool) -> None:
         try:
             config = self.load(self.config_path)
             # no quota query: it takes seconds, and a leader without quota falls back to the next one
             orch = Orchestrator(config, self.adapters, self.store, Router(config, self.adapters, query_quota=False),
                                 notify=q.log.append)
             q.attach(orch)
-            orch.ask(q.request, q.project, run_id)
+            orch.ask(q.request, q.project, run_id, act)
         except KeyboardInterrupt:
             pass
         except Exception as e:
@@ -483,7 +483,7 @@ class Handler(BaseHTTPRequestHandler):
             case ["questions"]:
                 run_id = body.get("run_id")
                 app.ask(str(body.get("question") or ""), str(body.get("project") or ""),
-                        None if run_id is None else str(run_id))
+                        None if run_id is None else str(run_id), body.get("act") is True)
             case ["plan"]:
                 app.decide_plan(str(body.get("run_id")), body.get("approve") is True)
             case ["stop"]:

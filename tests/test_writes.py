@@ -217,3 +217,19 @@ def test_agy_refuses_to_write(tmp_path):
     calls = []
     r = AntigravityAdapter(lambda *a: calls.append(a), binary="agy").run("p", "", tmp_path, read_only=False)
     assert not r.ok and "read-only" in r.error and calls == []
+
+
+def test_claude_gets_a_terminal_only_with_commands(tmp_path):
+    seen = []
+
+    def runner(cmd, stdin, cwd, timeout_s, env=None):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, '{"result": "ok"}', "")
+
+    claude = ClaudeAdapter(runner, binary="claude")
+    claude.run("p", "opus", tmp_path)
+    claude.run("p", "opus", tmp_path, read_only=False)
+    claude.run("p", "opus", tmp_path, read_only=False, commands=True)
+    assert ["Bash" in c[c.index("--tools") + 1] for c in seen] == [False, False, True]
+    assert seen[2][seen[2].index("--permission-mode") + 1] == "auto"
+    assert not any("bypass" in part or "dangerously" in part for c in seen for part in c)
