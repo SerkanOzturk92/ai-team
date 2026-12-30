@@ -30,7 +30,7 @@ version = { attr = "ai_team.__version__" }
 include = ["ai_team*"]
 
 [tool.setuptools.package-data]
-ai_team = ["*.toml"]
+ai_team = ["*.toml", "ui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

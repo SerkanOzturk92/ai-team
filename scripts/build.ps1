@@ -38,6 +38,7 @@ VSVersionInfo(
         --icon "$root\assets\ai-team.ico" `
         --version-file $versionFile `
         --add-data "$root\ai_team\default_team.toml;ai_team" `
+        --add-data "$root\ai_team\ui;ai_team\ui" `
         --distpath dist --workpath build\pyinstaller --specpath build `
         scripts\pyinstaller_entry.py
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }

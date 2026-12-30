@@ -52,7 +52,9 @@ Open work is tracked in [GitHub issues](https://github.com/SerkanOzturk92/ai-tea
 
 ## Phase 3: interface
 
-- [ ] Local web panel (daemon + WebSocket): live agent stream, model choices, approval centre, history, memo approval
+- [x] Local web panel (`ai-team ui`, Windows/macOS/Linux): live progress, model choices, plan approval,
+      code changes, history, memo approval
+- [ ] Live agent stream in the panel (needs #2)
 - [ ] Team and worker editing screens
 
 ## Phase 4: teams and productisation

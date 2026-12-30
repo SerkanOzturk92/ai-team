@@ -47,7 +47,7 @@ provider's terms before automating its CLI.
 This installs (or updates) ai-team in `%LOCALAPPDATA%\Programs\ai-team`, puts an
 **AI Team** shortcut with its icon on the desktop, adds the folder to your user
 PATH and registers the shared-memo server in Antigravity. Double-click the
-shortcut to start the interactive mode. `ai-team --version` shows the installed
+shortcut to open the app window. `ai-team --version` shows the installed
 version.
 
 ### From source
@@ -62,6 +62,24 @@ ai-team doctor --check     # which subscriptions are connected, logins, quotas
 Python 3.11+. No runtime dependencies.
 
 ## Usage
+
+### App window
+
+```bash
+ai-team ui
+```
+
+Opens the app on Windows, macOS and Linux: give the team a job, approve the plan,
+watch each agent work, read the report, and decide on notes and code changes.
+It is a local web page, so there is nothing else to install: with Chrome, Edge,
+Brave or Chromium it opens as its own window, otherwise as a tab in your default browser.
+
+- It listens on `127.0.0.1` only, and every request needs the key in the address
+  it prints. Do not share that address.
+- One job runs at a time. Closing the window does not stop a job; the **Quit**
+  button or `Ctrl+C` in the terminal does.
+- On a remote machine: `ai-team ui --no-open --port 8787` there,
+  `ssh -L 8787:127.0.0.1:8787 user@host` here, then open the printed address.
 
 ### Interactive mode
 

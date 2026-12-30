@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Team</title>
+  <link rel="icon" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="side">
+      <div class="brand">
+        <img src="/icon.png" alt="">
+        <div><h1>AI Team</h1><p id="version"></p></div>
+      </div>
+      <button class="new" id="newJob">+ New job</button>
+      <h2>Jobs</h2>
+      <nav class="runs" id="runs"></nav>
+      <footer><button id="quit">Quit</button></footer>
+    </aside>
+
+    <main>
+      <header class="top">
+        <h2 id="heading">New job</h2>
+        <span class="status" id="status" hidden></span>
+        <button class="danger" id="stop" hidden>Stop</button>
+      </header>
+      <section class="content" id="content" aria-live="polite"></section>
+      <form class="composer" id="composer">
+        <textarea id="request" rows="2" aria-label="Job for the team"
+          placeholder="Describe a job for the team, in any language. Enter sends, Shift+Enter adds a line."></textarea>
+        <div class="options">
+          <input id="project" list="projects" aria-label="Project folder" autocomplete="off" spellcheck="false"
+            placeholder="Project folder (optional)">
+          <datalist id="projects"></datalist>
+          <button type="button" id="browse">Browse</button>
+          <label title="Agents edit an isolated copy; nothing reaches the project until you apply it">
+            <input type="checkbox" id="write"> Allow code changes</label>
+          <button class="primary" id="send">Start</button>
+        </div>
+      </form>
+    </main>
+
+    <aside class="side right">
+      <h2>Waiting for you <span id="waiting"></span></h2>
+      <div id="inbox"></div>
+      <h2>Team <button id="refresh">Refresh</button></h2>
+      <div id="team"></div>
+    </aside>
+  </div>
+
+  <dialog id="dialog">
+    <header><h2 id="dialogTitle"></h2><button id="dialogClose" aria-label="Close">✕</button></header>
+    <div id="dialogBody"></div>
+    <footer id="dialogFoot"></footer>
+  </dialog>
+  <div class="toast" id="toast" role="status"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

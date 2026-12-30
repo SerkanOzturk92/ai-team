@@ -29,17 +29,13 @@ if ($Source -ne $dest) {  # running install.ps1 from the installed folder itself
 $exe = Join-Path $dest "ai-team.exe"
 $version = (& $exe --version).Trim()
 
-# desktop shortcut (Windows Terminal when available)
+# desktop shortcut: opens the app window; its console stays minimized (closing it quits ai-team)
 $desktop = [Environment]::GetFolderPath("Desktop")
 $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut((Join-Path $desktop "AI Team.lnk"))
-$terminal = (Get-Command wt.exe -ErrorAction SilentlyContinue).Source
-if ($terminal) {
-    $link.TargetPath = $terminal
-    $link.Arguments = "--title `"AI Team`" -d `"$HOME`" `"$exe`""
-} else {
-    $link.TargetPath = $exe
-}
+$link.TargetPath = $exe
+$link.Arguments = "ui"
+$link.WindowStyle = 7
 $link.WorkingDirectory = $HOME
 $link.IconLocation = "$(Join-Path $dest 'ai-team.ico'),0"
 $link.Description = $version

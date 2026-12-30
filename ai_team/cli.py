@@ -182,6 +182,12 @@ def cmd_watch(args) -> int:
         return watch(store, args.run, interval=args.interval, once=args.once)
 
 
+def cmd_ui(args) -> int:
+    """The app in a browser window, served from this computer only."""
+    from .web import serve
+    return serve(args.config, port=args.port, open_window=not args.no_open)
+
+
 def cmd_memo(args) -> int:
     with Store(data_dir()) as store:
         if args.action == "list":
@@ -297,6 +303,11 @@ def build_parser() -> argparse.ArgumentParser:
     w.add_argument("--interval", type=float, default=0.5, help="seconds between redraws")
     w.add_argument("--once", action="store_true", help="print one plain frame and exit")
     w.set_defaults(func=cmd_watch)
+
+    u = sub.add_parser("ui", help="open the app window (runs in your browser, served from this computer only)")
+    u.add_argument("--port", type=int, help="fixed port (default: 8787, or any free one)")
+    u.add_argument("--no-open", action="store_true", help="only print the address, do not open a window")
+    u.set_defaults(func=cmd_ui)
 
     m = sub.add_parser("memo", help="shared memory: list | approve ID.. | reject ID.. | add TEXT")
     m.add_argument("action", choices=["list", "approve", "reject", "add"])

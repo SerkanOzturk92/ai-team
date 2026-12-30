@@ -3,6 +3,7 @@ and the leader synthesises the results."""
 from __future__ import annotations
 
 import os
+import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -50,15 +51,32 @@ class Orchestrator:
         self.heartbeat_s = 20.0  # how often a status line is shown while agents work
         self._task_worker: dict[str, str] = {}  # task id -> label of the worker running it now
         self._last_memo_id = 0
+        self.run_id: str | None = None  # the run in progress, for interfaces that follow it
+        self._stop = threading.Event()
+
+    def request_stop(self) -> None:
+        """Stop the run from another thread; it ends like Ctrl+C does (KeyboardInterrupt, 'cancelled')."""
+        self._stop.set()
+        stop_all_processes()
+
+    def _stopped(self) -> bool:
+        # both: a new run in this process clears the process-wide flag, not this run's own
+        return self._stop.is_set() or processes_stopped()
+
+    def _check_stop(self) -> None:
+        if self._stop.is_set():
+            raise KeyboardInterrupt
 
     # ------------------------------------------------------------------ main flow
     def run(self, request: str, project: str | None = None,
             approve: Callable[[Plan], bool] = lambda p: True) -> RunSummary:
         allow_processes()  # a previous run in this process may have been stopped
-        run_id = self.store.create_run(request, project)
+        run_id = self.run_id = self.store.create_run(request, project)
         try:
             plan = self.plan(run_id, request, project)
-            if not approve(plan):
+            approved = approve(plan)
+            self._check_stop()
+            if not approved:
                 self.store.update_run(run_id, status="rejected", finished_at=now())
                 self.store.event(run_id, "plan_rejected")
                 return RunSummary(run_id, "rejected", None, {})
@@ -155,6 +173,7 @@ class Orchestrator:
         pool = ThreadPoolExecutor(max_workers=self.config.limits.max_parallel)
         try:
             while True:
+                self._check_stop()
                 self._mark_skipped(run_id, tasks, status, results)
                 ready = [] if processes_stopped() else [
                     tid for tid, t in tasks.items() if status[tid] == "pending"
@@ -259,7 +278,9 @@ class Orchestrator:
         t0 = last = time.monotonic()
         try:
             while True:
+                self._check_stop()
                 done, _ = wait([future], timeout=0.5)
+                self._check_stop()
                 if done:
                     return future.result()
                 if time.monotonic() - last >= self.heartbeat_s:
@@ -336,7 +357,7 @@ class Orchestrator:
         skills = [self.skills[s] for s in t.skills if s in self.skills]
         last_error = ""
         for attempt, worker in enumerate(order, 1):
-            if processes_stopped():  # emergency stop: never fall back to the next model
+            if self._stopped():  # emergency stop: never fall back to the next model
                 return self._cancelled(run_id, t.id)
             approved = [m["content"] for m in self.store.memos("approved")]
             drafts = [m["content"] for m in self.store.memos("draft", run=run_id)]
@@ -351,7 +372,7 @@ class Orchestrator:
             self.store.event(run_id, "task_started", task=t.id, worker=worker.id, model=worker.model, attempt=attempt)
             self.notify(f"▶  {t.id} [{t.role}] → {worker.label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
             r = self._safe_run(worker, prompt, workdir, None, memo_env, read_only=not t.writes)
-            if processes_stopped():  # the agent was killed by the stop, its output does not count
+            if self._stopped():  # the agent was killed by the stop, its output does not count
                 return self._cancelled(run_id, t.id)
             self.store.event(run_id, "task_finished", task=t.id, worker=worker.id, ok=r.ok, error=r.error[:500],
                              duration_s=round(r.duration_s, 1), usage=r.usage, cost_usd=r.cost_usd)
