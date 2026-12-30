@@ -85,6 +85,7 @@ Runner = Callable[..., subprocess.CompletedProcess]
 
 _PROCESSES: set[subprocess.Popen] = set()
 _PROCESS_LOCK = threading.Lock()
+_STOPPED = False  # set by an emergency stop; agent processes started afterwards are killed at once
 
 
 def kill_tree(p: subprocess.Popen) -> None:
@@ -101,12 +102,26 @@ def kill_tree(p: subprocess.Popen) -> None:
 
 
 def stop_all_processes() -> int:
-    """Emergency stop: kill every running agent process."""
+    """Emergency stop: kill every running agent process, and any started until allow_processes()."""
+    global _STOPPED
     with _PROCESS_LOCK:
+        _STOPPED = True
         procs = list(_PROCESSES)
     for p in procs:
         kill_tree(p)
     return len(procs)
+
+
+def allow_processes() -> None:
+    """Clear an emergency stop so a new run can start agents again."""
+    global _STOPPED
+    with _PROCESS_LOCK:
+        _STOPPED = False
+
+
+def processes_stopped() -> bool:
+    with _PROCESS_LOCK:
+        return _STOPPED
 
 
 def _run(cmd: list[str], stdin: str | None, cwd: Path, timeout_s: int,
@@ -119,6 +134,9 @@ def _run(cmd: list[str], stdin: str | None, cwd: Path, timeout_s: int,
     )
     with _PROCESS_LOCK:
         _PROCESSES.add(p)
+        stopped = _STOPPED
+    if stopped:  # started in a thread that had not yet seen the emergency stop
+        kill_tree(p)
     try:
         out, err = p.communicate(stdin, timeout=timeout_s)
     except subprocess.TimeoutExpired:

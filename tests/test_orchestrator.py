@@ -208,3 +208,25 @@ def test_leader_calls_show_a_heartbeat(config, store):
     orch.notify = messages.append
     orch.run("job")
     assert any(m.strip().startswith("⏳ leader planning ·") for m in messages)
+
+
+def test_emergency_stop_does_not_fall_back_to_the_next_model(config, store):
+    from ai_team.adapters import processes_stopped, stop_all_processes
+
+    def killed_by_stop(p, m, s):
+        stop_all_processes()  # what Ctrl+C does while this agent is running
+        return RunResult(False, "", error="empty output")
+
+    orch, x, y = _setup(config, store, _plan(_t("code", "a"), _t("review", "b", ["code"])),
+                        x_behaviour=killed_by_stop)
+    try:
+        summary = orch.run("job")
+        assert not _task_calls(y)  # neither the fallback model nor the dependent task started
+        assert {t["id"]: t["status"] for t in store.tasks(summary.run_id)} == {"code": "cancelled",
+                                                                                 "review": "skipped"}
+        assert processes_stopped()
+        fresh, _, _ = _setup(config, store, _plan(_t("code", "a")))
+        assert fresh.run("next job").status == "completed"  # a new run starts agents again
+    finally:
+        from ai_team.adapters import allow_processes
+        allow_processes()

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import prompts
-from .adapters import Adapter, RunResult, stop_all_processes
+from .adapters import Adapter, RunResult, allow_processes, processes_stopped, stop_all_processes
 from .config import TeamConfig, Worker
 from .plan import PLAN_SCHEMA, Plan, PlanError, Task, parse_plan
 from .router import Router
@@ -54,6 +54,7 @@ class Orchestrator:
     # ------------------------------------------------------------------ main flow
     def run(self, request: str, project: str | None = None,
             approve: Callable[[Plan], bool] = lambda p: True) -> RunSummary:
+        allow_processes()  # a previous run in this process may have been stopped
         run_id = self.store.create_run(request, project)
         try:
             plan = self.plan(run_id, request, project)
@@ -155,8 +156,9 @@ class Orchestrator:
         try:
             while True:
                 self._mark_skipped(run_id, tasks, status, results)
-                ready = [tid for tid, t in tasks.items() if status[tid] == "pending"
-                         and all(status[d] == "done" for d in t.depends_on)]
+                ready = [] if processes_stopped() else [
+                    tid for tid, t in tasks.items() if status[tid] == "pending"
+                    and all(status[d] == "done" for d in t.depends_on)]
                 for tid in ready:
                     if len(active) >= self.config.limits.max_parallel:
                         break
@@ -191,6 +193,10 @@ class Orchestrator:
             self.store.event(run_id, "emergency_stop", killed_processes=killed)
             raise
         pool.shutdown(wait=True)
+        for tid, s in status.items():  # stopped before they could start
+            if s == "pending":
+                status[tid] = "cancelled"
+                self.store.update_task(run_id, tid, status="cancelled", finished_at=now())
 
         done = [t for t, s in status.items() if s == "done"]
         if not done:
@@ -291,7 +297,7 @@ class Orchestrator:
             for tid, t in tasks.items():
                 if status[tid] != "pending":
                     continue
-                bad = [d for d in t.depends_on if status[d] in ("failed", "skipped")]
+                bad = [d for d in t.depends_on if status[d] in ("failed", "skipped", "cancelled")]
                 if bad:
                     status[tid] = "skipped"
                     results[tid] = {"status": "skipped", "error": f"dependency not completed: {bad}"}
@@ -330,6 +336,8 @@ class Orchestrator:
         skills = [self.skills[s] for s in t.skills if s in self.skills]
         last_error = ""
         for attempt, worker in enumerate(order, 1):
+            if processes_stopped():  # emergency stop: never fall back to the next model
+                return self._cancelled(run_id, t.id)
             approved = [m["content"] for m in self.store.memos("approved")]
             drafts = [m["content"] for m in self.store.memos("draft", run=run_id)]
             memo_tools = self._memo_tools(worker)
@@ -343,6 +351,8 @@ class Orchestrator:
             self.store.event(run_id, "task_started", task=t.id, worker=worker.id, model=worker.model, attempt=attempt)
             self.notify(f"▶  {t.id} [{t.role}] → {worker.label}" + (f" (attempt {attempt})" if attempt > 1 else ""))
             r = self._safe_run(worker, prompt, workdir, None, memo_env, read_only=not t.writes)
+            if processes_stopped():  # the agent was killed by the stop, its output does not count
+                return self._cancelled(run_id, t.id)
             self.store.event(run_id, "task_finished", task=t.id, worker=worker.id, ok=r.ok, error=r.error[:500],
                              duration_s=round(r.duration_s, 1), usage=r.usage, cost_usd=r.cost_usd)
             if r.ok and r.text.strip():
@@ -382,6 +392,10 @@ class Orchestrator:
         self.store.update_task(run_id, t.id, status="failed", error=last_error[:2000], finished_at=now())
         self.notify(f"✖  {t.id} failed")
         return {"status": "failed", "error": last_error}
+
+    def _cancelled(self, run_id: str, task_id: str) -> dict:
+        self.store.update_task(run_id, task_id, status="cancelled", finished_at=now())
+        return {"status": "cancelled", "error": "stopped by user"}
 
     def _memo_tools(self, worker: Worker) -> bool:
         adapter = self.adapters.get(worker.adapter)

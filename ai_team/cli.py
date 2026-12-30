@@ -175,6 +175,13 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_watch(args) -> int:
+    """Full-screen live dashboard of a run, redrawn until it finishes."""
+    from .watch import watch
+    with Store(data_dir()) as store:
+        return watch(store, args.run, interval=args.interval, once=args.once)
+
+
 def cmd_memo(args) -> int:
     with Store(data_dir()) as store:
         if args.action == "list":
@@ -284,6 +291,12 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("run", nargs="?")
     st.add_argument("--notes", type=int, default=5, help="how many of the newest notes to show")
     st.set_defaults(func=cmd_status)
+
+    w = sub.add_parser("watch", help="live dashboard of the latest (or a given) run, in the terminal")
+    w.add_argument("run", nargs="?")
+    w.add_argument("--interval", type=float, default=0.5, help="seconds between redraws")
+    w.add_argument("--once", action="store_true", help="print one plain frame and exit")
+    w.set_defaults(func=cmd_watch)
 
     m = sub.add_parser("memo", help="shared memory: list | approve ID.. | reject ID.. | add TEXT")
     m.add_argument("action", choices=["list", "approve", "reject", "add"])

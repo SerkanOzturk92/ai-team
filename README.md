@@ -86,6 +86,7 @@ ai-team changes apply 7          # apply it to the project (not committed)
 ai-team changes reject 7
 ai-team history                  # past runs
 ai-team status                   # live status of the latest run (from another terminal)
+ai-team watch                    # live dashboard: progress bar, each agent's state, recent events, notes
 ai-team history <id> --events    # which task ran on which model, why, how long
 ai-team memo list                # draft notes written by agents
 ai-team memo approve 3 4         # promote notes to the permanent shared memory
