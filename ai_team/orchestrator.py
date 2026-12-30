@@ -91,8 +91,66 @@ class Orchestrator:
             self.store.event(run_id, "error", message=str(e))
             raise
 
+    # ------------------------------------------------------------------ questions
+    def ask(self, question: str, project: str | None = None, run_id: str | None = None) -> str:
+        """The leader answers a question itself: no plan, no agents, read-only.
+
+        With run_id the question is about that job (or continues that conversation) and uses its project;
+        otherwise a new conversation is recorded. Returns the answer.
+        """
+        self._check_stop()
+        allow_processes()
+        new = run_id is None
+        if new:
+            run_id = self.store.create_run(question, project)
+            self.store.update_run(run_id, status="answering")
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise TeamError(f"Run not found: {run_id}")
+        project = run["project"]
+        history = [(m["question"], m["answer"]) for m in self.store.messages(run_id) if m["status"] == "answered"]
+        mid = self.store.add_question(run_id, question)
+        self.run_id = run_id  # last: whoever follows the run finds the question recorded
+        end, error = "failed", ""
+        try:
+            if project and not Path(project).is_dir():
+                raise TeamError(f"Project folder not found: {project}")
+            approved = [m["content"] for m in self.store.memos("approved")]
+            prompt = prompts.question_prompt(question, project, approved, history, self._job_context(run))
+            r, leader = self._run_leader(run_id, prompt, None, "answering", Path(project) if project else None)
+            if not r.text.strip():
+                raise TeamError("The leader returned an empty answer.")
+            self.store.finish_question(mid, "answered", r.text, leader.id)
+            end = "answered"
+            return r.text
+        except KeyboardInterrupt:
+            end, error = "cancelled", "stopped by user"
+            raise
+        except Exception as e:
+            error = str(e)
+            raise
+        finally:
+            if end != "answered":
+                self.store.finish_question(mid, "failed", error=error)
+            if new:
+                self.store.update_run(run_id, status=end, finished_at=now())
+
+    def _job_context(self, run) -> str:
+        tasks = self.store.tasks(run["id"])
+        if not tasks:  # a conversation, not a job
+            return ""
+
+        def read(path: str | None) -> str:
+            try:
+                return Path(path).read_text(encoding="utf-8", errors="replace") if path else ""
+            except OSError:
+                return ""
+        outputs = {t["id"]: text for t in tasks if (text := read(t["output_path"]))}
+        return prompts.job_context(run, tasks, outputs, read(run["report_path"]), self.store.changes(run=run["id"]))
+
     # ------------------------------------------------------------------ planning
-    def _run_leader(self, run_id: str, prompt: str, schema: dict | None, stage: str) -> tuple[RunResult, Worker]:
+    def _run_leader(self, run_id: str, prompt: str, schema: dict | None, stage: str,
+                    workdir: Path | None = None) -> tuple[RunResult, Worker]:
         leaders = self.router.leader_order()
         if not leaders:
             raise TeamError("No usable leader model (check with: ai-team doctor).")
@@ -100,7 +158,8 @@ class Orchestrator:
         for leader in leaders:
             self.notify(f"🧭 Leader ({leader.label}) {stage}...")
             r = self._with_heartbeat(f"leader {stage}",
-                                     lambda: self._safe_run(leader, prompt, self.store.run_dir(run_id), schema))
+                                     lambda: self._safe_run(leader, prompt, workdir or self.store.run_dir(run_id),
+                                                            schema))
             self.store.event(run_id, f"leader_{stage}", worker=leader.id, ok=r.ok, error=r.error,
                              duration_s=round(r.duration_s, 1), cost_usd=r.cost_usd)
             if r.ok:

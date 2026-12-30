@@ -2,7 +2,7 @@
 // Text from agents is untrusted: it only ever enters the page as text nodes (el), never as HTML.
 
 const $ = (id) => document.getElementById(id);
-const FINISHED = new Set(["completed", "partial", "failed", "cancelled", "rejected"]);
+const FINISHED = new Set(["completed", "partial", "failed", "cancelled", "rejected", "answered"]);
 const LABELS = { plan_ready: "waiting for approval" };
 
 // The key arrives in the address and is then kept for this tab only, so a reload still works.
@@ -16,7 +16,7 @@ const KEY = sessionStorage.getItem("key") || "";
 let state = null;      // last /api/state
 let run = null;        // last /api/runs/<id>
 let selected = null;   // run id, or null for the start page
-let follow = false;    // a job was just started: open its run as soon as it has an id
+let follow = "";       // "job" or "question" was just started: open its run as soon as it has an id
 let closed = false;
 let timer = 0;
 const drawn = {};      // what each area shows, to redraw only on change
@@ -293,42 +293,74 @@ function fold(name, title, body) {
     ontoggle: (e) => { e.target.open ? open.add(name) : open.delete(name); } }, el("summary", {}, title), body);
 }
 
+function message(m) {
+  const last = m.id === run.messages[run.messages.length - 1].id;
+  const body = m.status === "answered" ? [markdown(m.answer), el("p", { className: "small muted" },
+      `${state.team.find((w) => w.id === m.worker)?.label || m.worker} · ${duration(m.created_at, m.finished_at)}`)]
+    : m.status === "failed" ? [`No answer: ${m.error}`]
+    : run.answering && last ? ["The leader is reading and answering… ", clock(m.created_at)]
+    : ["No answer yet. The question was asked elsewhere, or the program was closed before the answer."];
+  return [el("div", { className: "request" }, m.question),
+    el("div", { className: "box" + (m.status === "failed" ? " error" : "") }, body)];
+}
+
+// --- composer: a job for the team, or a question to the leader -----------------------
+const askMode = () => $("modeAsk").checked;
+
+function drawComposer() {
+  const ask = askMode();
+  const active = ask ? state?.question : state?.job;
+  $("send").textContent = ask ? "Ask" : "Start";
+  $("send").disabled = !!active && !active.done;
+  $("send").title = !$("send").disabled ? "" : ask ? "The leader is still answering" : "The team is working on a job";
+  $("writeLabel").hidden = ask;
+  $("project").hidden = $("browse").hidden = ask && !!selected; // the run already has its project
+  $("about").textContent = ask && selected ? "About the open job and its project. Use “+ New job” to ask about another project." : "";
+  $("request").placeholder = ask ? "Ask the leader about the project. Enter sends, Shift+Enter adds a line."
+    : "Describe a job for the team, in any language. Enter sends, Shift+Enter adds a line.";
+}
+document.querySelectorAll("[name=mode]").forEach((r) => { r.onchange = drawComposer; });
+
 function drawContent() {
-  const job = state.job;
-  const live = job && !job.done;
-  const starting = live && !job.run_id;
+  const job = run ? state.job : state[follow || "job"];
+  const starting = job && !job.done && !job.run_id;
   if (!run) {
     $("heading").textContent = follow && starting ? job.request : "New job";
     $("status").hidden = true;
     $("stop").hidden = !(follow && starting);
     draw("content", [null, follow, starting, job?.error, job?.run_id], () => follow && starting
-      ? [el("div", { className: "request" }, job.request), el("div", { className: "box" }, "Checking which models are ready…")]
-      : [job?.error && !job.run_id && el("div", { className: "box error" }, el("h3", {}, "The job could not start"), job.error),
+      ? [el("div", { className: "request" }, job.request), el("div", { className: "box" }, follow === "question" ? "The leader is getting ready…" : "Checking which models are ready…")]
+      : [state.job?.error && !state.job.run_id && el("div", { className: "box error" }, el("h3", {}, "The job could not start"), state.job.error),
         el("div", { className: "empty" }, el("img", { src: "/icon.png", alt: "" }),
           el("h3", {}, "What should the team do?"),
-          el("p", {}, "The leader splits the job and picks a model for each part. You approve the plan before anything runs."))]);
+          el("p", {}, "The leader splits the job and picks a model for each part. You approve the plan before anything runs."),
+          el("p", {}, "Or ask the leader a question about a project: it reads the files and answers, without a plan."))]);
     return;
   }
   $("heading").textContent = run.request;
   $("status").hidden = false;
-  $("status").replaceChildren(job?.stopping && run.ours ? "stopping…" : LABELS[run.status] || run.status, " · ",
+  const stopping = !!(job?.stopping && !job.done) || !!(state.question?.stopping && !state.question.done);
+  $("status").replaceChildren(stopping && run.ours ? "stopping…" : LABELS[run.status] || run.status, " · ",
     run.finished ? duration(run.created_at, run.finished_at) : run.ours ? clock(run.created_at)
       : new Date(run.created_at).toLocaleString());
   $("stop").hidden = !run.ours;
-  $("stop").disabled = !!job?.stopping;
+  $("stop").disabled = stopping;
 
-  const asking = run.ours && job.awaiting_plan && !job.stopping;
-  const log = run.ours || job?.run_id === run.id ? job.log : [];
+  const ourJob = !!job && !job.done && job.run_id === run.id;
+  const asking = ourJob && job.awaiting_plan && !job.stopping;
+  const conversation = !run.tasks.length && run.messages[0]?.question === run.request;
+  const log = job?.run_id === run.id ? job.log : [];
   const error = job?.run_id === run.id ? job.error : "";
   draw("content", [run, asking, log, error, state.team.length], () => {
     const closedTasks = run.tasks.filter((t) => !["pending", "running"].includes(t.status)).length;
     return [
-      el("div", { className: "request" }, run.request,
-        run.project && el("p", { className: "small muted" }, run.project)),
+      conversation ? run.project && el("p", { className: "small muted" }, run.project)
+        : el("div", { className: "request" }, run.request,
+          run.project && el("p", { className: "small muted" }, run.project)),
       error && el("div", { className: "box error" }, el("h3", {}, "The job failed"), error),
       !run.finished && !run.ours && el("div", { className: "box muted" },
         "This job was started elsewhere, for example in a terminal. If that program was closed, the job was interrupted."),
-      !run.tasks.length && run.ours && el("div", { className: "box" }, "The leader is planning. This can take a few minutes."),
+      !run.tasks.length && ourJob && el("div", { className: "box" }, "The leader is planning. This can take a few minutes."),
       run.report && el("div", { className: "box" }, el("h3", {}, "Report"), markdown(run.report),
         el("div", { className: "actions" }, action("Copy", async () => {
           await navigator.clipboard.writeText(run.report);
@@ -345,9 +377,10 @@ function drawContent() {
           action("Reject", () => api("plan", { run_id: run.id, approve: false })))),
       run.notes.length > 0 && fold("notes", `Notes (${run.notes.length})`, el("ul", {}, run.notes.map((n) =>
         el("li", {}, n.content, el("span", { className: "small muted" }, ` (${n.source_task || "?"}, ${n.status})`))))),
-      (run.events.length > 0 || log.length > 0) && fold("log", "Activity", el("ul", { className: "log" },
+      !conversation && (run.events.length > 0 || log.length > 0) && fold("log", "Activity", el("ul", { className: "log" },
         log.length ? log.map((x) => el("li", {}, x))
           : run.events.map((e) => el("li", {}, `${new Date(e.at).toLocaleTimeString()}  ${e.text}`)))),
+      ...run.messages.flatMap(message),
     ];
   });
 }
@@ -355,18 +388,23 @@ function drawContent() {
 // --- flow --------------------------------------------------------------------------
 async function select(id) {
   selected = id;
-  follow = false;
+  follow = "";
   if (run?.id !== id) run = null;
+  // continuing a conversation is the likely next step there
+  if (["answered", "answering"].includes(state?.runs.find((r) => r.id === id)?.status)) $("modeAsk").checked = true;
   $("content").scrollTop = 0;
   await refresh().catch((e) => toast(e.message));
 }
 
 async function refresh() {
   const next = await api("state");
-  if (follow && next.job?.run_id) {
-    selected = next.job.run_id;
-    follow = false;
-  } else if (follow && next.job?.done) follow = false;
+  if (follow && next[follow]?.run_id) {
+    selected = next[follow].run_id;
+    follow = "";
+  } else if (follow && next[follow]?.done) {
+    if (follow === "question") toast(next.question.error || "The question was stopped.");
+    follow = "";
+  }
   const wanted = selected;
   // a finished run no longer changes, except for decisions on its notes and changes
   const data = wanted ? await api("runs/" + encodeURIComponent(wanted)) : null;
@@ -374,8 +412,7 @@ async function refresh() {
   state = next;
   run = data;
   $("version").textContent = "version " + state.version;
-  $("send").disabled = !!state.job && !state.job.done;
-  $("send").title = $("send").disabled ? "The team is working on a job" : "";
+  drawComposer();
   if ($("projects").children.length !== state.projects.length) {
     $("projects").replaceChildren(...state.projects.map((p) => el("option", { value: p })));
   }
@@ -402,21 +439,26 @@ async function poll() {
     if (e.status) toast(e.message);
     else offline("AI Team is not running", "Start it again with “ai-team ui”, then use the new address.");
   }
-  const busy = state && ((state.job && !state.job.done) || state.scanning || (run && !run.finished));
+  const busy = state && ((state.job && !state.job.done) || (state.question && !state.question.done) || state.scanning || (run && !run.finished));
   timer = setTimeout(poll, busy ? 1500 : 5000);
 }
 
 $("composer").onsubmit = async (e) => {
   e.preventDefault();
-  if ($("send").disabled) return toast("The team is working on a job. Wait for it or stop it first.");
+  if ($("send").disabled) return toast($("send").title + ". Wait for it or stop it first.");
   $("send").disabled = true;
   try {
-    await api("jobs", { request: $("request").value, project: $("project").value, write: $("write").checked });
+    const text = $("request").value, project = $("project").value, about = selected;
+    if (askMode()) await api("questions", { question: text, project, run_id: about });
+    else await api("jobs", { request: text, project, write: $("write").checked });
     $("request").value = "";
-    selected = null;
-    run = null;
-    follow = true;
+    if (!askMode() || !about) {
+      selected = null;
+      run = null;
+      follow = askMode() ? "question" : "job";
+    }
     await poll();
+    if (askMode()) $("content").scrollTop = $("content").scrollHeight;
   } catch (err) {
     toast(err.message);
     $("send").disabled = false;
@@ -433,15 +475,18 @@ $("browse").onclick = () => pickFolder($("project").value.trim()).catch((e) => t
 $("refresh").onclick = async () => {
   try { await api("team", {}); await poll(); } catch (e) { toast(e.message); }
 };
-$("stop").onclick = () => confirmDialog("Stop this job?", "All agents stop now. Finished outputs are kept.", "Stop job",
+$("stop").onclick = () => confirmDialog("Stop the team?",
+  "All agents stop now, and so does a question the leader is answering. Finished outputs are kept.", "Stop",
   () => api("stop", {}));
 $("quit").onclick = () => confirmDialog("Quit AI Team?", state?.job && !state.job.done
   ? "A job is running. Quitting stops it." : "This closes the program. Your jobs and notes are kept.", "Quit", async () => {
   await api("quit", {});
   closed = true;
   clearTimeout(timer);
+  $("send").disabled = true;
   offline("AI Team is closed", "You can close this window.");
   return null;
 });
 
+drawComposer();
 poll();

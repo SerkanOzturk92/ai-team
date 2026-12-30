@@ -14,14 +14,14 @@ from datetime import datetime, timezone
 
 from .store import Store
 
-FINISHED = {"completed", "partial", "failed", "cancelled", "rejected"}
+FINISHED = {"completed", "partial", "failed", "cancelled", "rejected", "answered"}
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 ICONS = {"done": "✔", "failed": "✖", "skipped": "⏭", "cancelled": "⛔", "interrupted": "⛔", "pending": "·"}
 
 RESET, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
 GREEN, RED, YELLOW, CYAN, GREY = "\033[32m", "\033[31m", "\033[33m", "\033[36m", "\033[90m"
 TASK_COLOURS = {"done": GREEN, "failed": RED, "running": CYAN, "skipped": GREY, "cancelled": RED, "interrupted": RED, "pending": GREY}
-RUN_COLOURS = {"completed": GREEN, "failed": RED, "cancelled": RED, "rejected": RED, "partial": YELLOW}
+RUN_COLOURS = {"completed": GREEN, "answered": GREEN, "failed": RED, "cancelled": RED, "rejected": RED, "partial": YELLOW}
 
 
 def _secs(iso: str | None, now: datetime) -> int:

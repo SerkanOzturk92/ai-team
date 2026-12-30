@@ -76,6 +76,8 @@ Brave or Chromium it opens as its own window, otherwise as a tab in your default
 
 - It listens on `127.0.0.1` only, and every request needs the key in the address
   it prints. Do not share that address.
+- Choose **Question to the leader** to ask instead of starting a job. The leader reads the project
+  (read-only) and answers; with a job open, the question is about that job, even while it waits for approval.
 - One job runs at a time. Closing the window does not stop a job; the **Quit**
   button or `Ctrl+C` in the terminal does.
 - On a remote machine: `ai-team ui --no-open --port 8787` there,
@@ -85,7 +87,7 @@ Brave or Chromium it opens as its own window, otherwise as a tab in your default
 
 Run `ai-team` without a command. It shows which subscriptions are ready and how
 much quota is left, then asks for a job, shows the plan for your approval, runs
-it and offers to open the report. Commands inside: `/memo`, `/approve 3 4`
+it and offers to open the report. Commands inside: `/ask QUESTION`, `/memo`, `/approve 3 4`
 (or `/approve all`), `/reject`, `/history`, `/project PATH`, `/write on|off`,
 `/changes`, `/diff ID`, `/apply ID`, `/discard ID`, `/help`, `/quit`.
 While agents work, a status line appears every 20 seconds and each note an
@@ -98,6 +100,8 @@ ai-team run "Review this project and write an improvement report" --project ./my
 ai-team run "..." --plan-only    # only show the plan and the model choices
 ai-team run "..." --yes          # start without asking for plan approval
 ai-team run "Add input validation" --project ./my-repo --write   # allow code changes (see below)
+ai-team ask "How does login work?" --project ./my-project   # the leader answers directly, no plan
+ai-team ask "Why did the review task fail?" --run <id>      # about a past job, or a follow-up
 ai-team changes                  # code changes waiting for your decision
 ai-team changes show 7           # the diff
 ai-team changes apply 7          # apply it to the project (not committed)

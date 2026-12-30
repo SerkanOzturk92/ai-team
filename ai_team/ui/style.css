@@ -45,8 +45,8 @@ input:not([type=checkbox]), textarea {
 .run span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-.dot.completed, .dot.done, .dot.ready { background: var(--green); }
-.dot.running, .dot.planning, .dot.synthesising { background: var(--blue); animation: pulse 1.4s infinite; }
+.dot.completed, .dot.answered, .dot.done, .dot.ready { background: var(--green); }
+.dot.running, .dot.answering, .dot.planning, .dot.synthesising { background: var(--blue); animation: pulse 1.4s infinite; }
 .dot.plan_ready, .dot.partial { background: var(--orange); }
 .dot.failed, .dot.cancelled, .dot.off { background: var(--red); }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -96,6 +96,9 @@ pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; 
 
 .composer { border-top: 1px solid var(--line); background: var(--panel); padding: 12px 20px 14px; }
 .composer textarea { width: 100%; resize: vertical; min-height: 52px; max-height: 40vh; display: block; }
+.modes { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-bottom: 8px; align-items: baseline; }
+.modes label { cursor: pointer; }
+.modes input { accent-color: var(--blue); }
 .options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .options input#project { flex: 1; min-width: 160px; }
 .options label { display: flex; align-items: center; gap: 5px; }

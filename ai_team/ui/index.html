@@ -28,14 +28,20 @@
       </header>
       <section class="content" id="content" aria-live="polite"></section>
       <form class="composer" id="composer">
-        <textarea id="request" rows="2" aria-label="Job for the team"
-          placeholder="Describe a job for the team, in any language. Enter sends, Shift+Enter adds a line."></textarea>
+        <div class="modes" role="radiogroup" aria-label="What to send">
+          <label title="The leader plans the work, you approve it, agents do it">
+            <input type="radio" name="mode" value="job" checked> Job for the team</label>
+          <label title="The leader reads the project and answers; nothing else runs">
+            <input type="radio" name="mode" value="ask" id="modeAsk"> Question to the leader</label>
+          <span class="muted small" id="about"></span>
+        </div>
+        <textarea id="request" rows="2" aria-label="Message"></textarea>
         <div class="options">
           <input id="project" list="projects" aria-label="Project folder" autocomplete="off" spellcheck="false"
             placeholder="Project folder (optional)">
           <datalist id="projects"></datalist>
           <button type="button" id="browse">Browse</button>
-          <label title="Agents edit an isolated copy; nothing reaches the project until you apply it">
+          <label id="writeLabel" title="Agents edit an isolated copy; nothing reaches the project until you apply it">
             <input type="checkbox" id="write"> Allow code changes</label>
           <button class="primary" id="send">Start</button>
         </div>

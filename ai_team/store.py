@@ -71,6 +71,18 @@ CREATE TABLE IF NOT EXISTS changes (
     created_at TEXT NOT NULL,
     decided_at TEXT
 );
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    answer TEXT,
+    worker TEXT,
+    status TEXT NOT NULL CHECK (status IN ('answering', 'answered', 'failed')),
+    error TEXT,
+    created_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS messages_run ON messages(run_id, id);
 """
 
 
@@ -161,6 +173,19 @@ class Store:
 
     def events(self, run_id: str) -> list[sqlite3.Row]:
         return self._read("SELECT * FROM events WHERE run_id=? ORDER BY seq", (run_id,))
+
+    # --- questions to the leader ------------------------------------------------
+    def add_question(self, run_id: str, question: str) -> int:
+        return int(self._write("INSERT INTO messages (run_id, question, status, created_at) VALUES (?,?,?,?)",
+                               (run_id, question, "answering", now())).lastrowid)
+
+    def finish_question(self, message_id: int, status: str, answer: str | None = None, worker: str | None = None,
+                        error: str | None = None) -> None:
+        self._write("UPDATE messages SET status=?, answer=?, worker=?, error=?, finished_at=? WHERE id=?",
+                    (status, answer, worker, error, now(), message_id))
+
+    def messages(self, run_id: str) -> list[sqlite3.Row]:
+        return self._read("SELECT * FROM messages WHERE run_id=? ORDER BY id", (run_id,))
 
     # --- memo -----------------------------------------------------------------
     def add_memo(self, content: str, status: str = "draft", run: str | None = None,

@@ -259,3 +259,71 @@ def test_browser_lookup_on_each_platform():
     assert find_app_browser("linux", lambda n: "/usr/bin/chromium" if n == "chromium" else None, none, {}) \
         == "/usr/bin/chromium"
     assert find_app_browser("linux", none, none, {}) is None
+
+
+def _asking(prompt, model, schema):
+    if "THE USER'S QUESTION" in prompt:
+        return RunResult(True, "the answer")
+    return _respond(prompt, model, schema)
+
+
+answered = lambda s: s["question"]["done"]
+
+
+def _questions(api):
+    return [c for a in api.adapters.values() for c in a.calls if "THE USER'S QUESTION" in c["prompt"]]
+
+
+def test_a_question_is_answered_without_a_plan_and_can_be_followed_up(make, tmp_path):
+    api = make(_asking)
+    api("questions", {"question": "how does it work?", "project": str(tmp_path)})
+    run_id = api.until(answered)["question"]["run_id"]
+    run = api(f"runs/{run_id}")
+    assert run["status"] == "answered" and run["tasks"] == [] and run["messages"][0]["answer"] == "the answer"
+    api("questions", {"question": "and then?", "run_id": run_id})
+    api.until(answered)
+    assert len(api(f"runs/{run_id}")["messages"]) == 2 and len(api("state")["runs"]) == 1
+    first, second = _questions(api)
+    assert first["read_only"] and first["workdir"] == second["workdir"] == tmp_path.resolve()
+    assert "how does it work?" in second["prompt"] and "the answer" in second["prompt"]
+    api("questions", {"question": " "}, expect=400)
+    api("questions", {"question": "x", "run_id": "missing"}, expect=404)
+
+
+def test_a_question_about_a_plan_that_waits_for_approval(make):
+    api = make(_asking)
+    api("jobs", {"request": "job"})
+    run_id = api.until(awaiting)["job"]["run_id"]
+    api("questions", {"question": "why this model?", "run_id": run_id})
+    assert api.until(answered)["job"]["awaiting_plan"]
+    assert "best at code" in _questions(api)[0]["prompt"]
+    assert api(f"runs/{run_id}")["status"] == "plan_ready"
+    api("plan", {"run_id": run_id, "approve": True})
+    api.until(done)
+    assert api(f"runs/{run_id}")["status"] == "completed"
+    api("questions", {"question": "summary?", "run_id": run_id})
+    api.until(answered)
+    assert "# Final report" in _questions(api)[1]["prompt"]
+    assert api(f"runs/{run_id}")["status"] == "completed"
+
+
+def test_a_failed_and_a_stopped_question_are_recorded(make):
+    release = threading.Event()
+
+    def respond(prompt, model, schema):
+        if "slow" in prompt:
+            release.wait(10)
+        return RunResult(False, error="not logged in")
+
+    api = make(respond)
+    api("questions", {"question": "q"})
+    s = api.until(answered)
+    assert "not logged in" in api(f"runs/{s['question']['run_id']}")["messages"][0]["error"]
+    api("questions", {"question": "slow"})
+    run_id = api.until(lambda s: s["question"]["run_id"])["question"]["run_id"]
+    api("questions", {"question": "another"}, expect=409)
+    api("stop", {})
+    api.until(answered)
+    release.set()
+    run = api(f"runs/{run_id}")
+    assert run["status"] == "cancelled" and run["messages"][0]["error"] == "stopped by user"

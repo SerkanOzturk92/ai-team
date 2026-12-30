@@ -120,6 +120,33 @@ def cmd_run(args) -> int:
     return 0 if summary.status in ("completed", "rejected") else 1
 
 
+def cmd_ask(args) -> int:
+    """A question to the leader: answered directly, without a plan or other agents."""
+    config = load_config(args.config)
+    question = " ".join(args.question).strip()
+    if not question:
+        print("The question is empty.", file=sys.stderr)
+        return 2
+    project = str(Path(args.project).resolve()) if args.project else None
+    if project and not Path(project).is_dir():
+        print(f"Project folder not found: {project}", file=sys.stderr)
+        return 2
+    with Store(data_dir()) as store:
+        adapters = default_adapters()
+        orch = Orchestrator(config, adapters, store, Router(config, adapters, query_quota=False),
+                            notify=lambda m: print(m, file=sys.stderr))
+        try:
+            print(orch.ask(question, project, args.run))
+        except KeyboardInterrupt:
+            print("\n⛔ Stopped.", file=sys.stderr)
+            return 130
+        except TeamError as e:
+            print(f"✖ {e}", file=sys.stderr)
+            return 1
+        print(f"\nFollow up: ai-team ask --run {orch.run_id} \"...\"", file=sys.stderr)
+    return 0
+
+
 def cmd_history(args) -> int:
     with Store(data_dir()) as store:
         if not args.run:
@@ -135,6 +162,8 @@ def cmd_history(args) -> int:
         for t in store.tasks(r["id"]):
             print(f"  {t['id']:14} {t['status']:9} {t['worker'] or '-':20} {t['title']}"
                   + (f"\n      error: {t['error'][:200]}" if t["error"] else ""))
+        for m in store.messages(r["id"]):
+            print(f"\nQ: {m['question']}\nA: {m['answer'] or m['error'] or '(no answer)'}")
         if args.events:
             print("\nEvents:")
             for e in store.events(r["id"]):
@@ -286,6 +315,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="allow code changes: writing agents work in isolated git worktrees and you apply "
                         "their patches afterwards (needs --project at a git repository root)")
     r.set_defaults(func=cmd_run)
+
+    a = sub.add_parser("ask", help="ask the leader a question about a project or a past job (read-only, no plan)")
+    a.add_argument("question", nargs="+")
+    where = a.add_mutually_exclusive_group()
+    where.add_argument("--project", help="project folder the leader may read")
+    where.add_argument("--run", help="ask about this job, or continue this conversation")
+    a.set_defaults(func=cmd_ask)
 
     h = sub.add_parser("history", help="past runs")
     h.add_argument("run", nargs="?")

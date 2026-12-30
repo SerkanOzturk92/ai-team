@@ -54,7 +54,7 @@ class ApiError(Exception):
 class Job:
     """The run this process is working on, in a thread of its own."""
 
-    def __init__(self, request: str, project: str | None, write: bool):
+    def __init__(self, request: str, project: str | None, write: bool = False):
         self.request = request
         self.project = project
         self.write = write
@@ -118,6 +118,7 @@ class App:
         self.adapters = adapters if adapters is not None else default_adapters()
         self.store = store or Store(data_dir())
         self.job: Job | None = None
+        self.question: Job | None = None  # a question to the leader; may run beside a job
         self.quit = threading.Event()
         self._lock = threading.Lock()
         self._team: list[dict] = []
@@ -160,6 +161,7 @@ class App:
             "changes": [self._change(c) for c in self.store.changes("proposed")],
             "team": self._team, "team_error": self._team_error, "scanning": self._scanning,
             "job": job.public() if job else None,
+            "question": self.question.public() if self.question else None,
         }
 
     @staticmethod
@@ -189,11 +191,13 @@ class App:
                           "depends_on": p.get("depends_on", []), "rationale": p.get("rationale", ""),
                           "instructions": p.get("instructions", ""), "writes": bool(p.get("writes"))})
         events = [{"at": e["at"], "text": line} for e in self.store.events(run_id) if (line := _event_line(e))]
-        job = self.job
+        active = [j.run_id for j in (self.job, self.question) if j and not j.done]
+        asked = self.question and not self.question.done and self.question.run_id == run_id
         return {
             **{k: r[k] for k in ("id", "request", "project", "status", "created_at", "finished_at")},
             "finished": r["status"] in FINISHED,
-            "ours": bool(job and not job.done and job.run_id == run_id),
+            "ours": run_id in active,
+            "messages": [dict(m) for m in self.store.messages(run_id)], "answering": bool(asked),
             "summary": plan.get("summary", ""), "tasks": tasks, "events": events[-100:],
             "notes": [dict(m) for m in self.store.memos(run=run_id)],
             "changes": [self._change(c) for c in self.store.changes(run=run_id)],
@@ -250,22 +254,28 @@ class App:
         return {"path": str(here), "parent": parent, "folders": folders, "git": workspace.is_git_repo(here)}
 
     # --- acting -----------------------------------------------------------------
+    @staticmethod
+    def _folder(project: str) -> str | None:
+        project = project.strip()
+        if not project:
+            return None
+        p = Path(project).expanduser()
+        if not p.is_absolute() or not p.is_dir():
+            raise ApiError(f"Project folder not found: {project}")
+        return str(p.resolve())
+
     def start(self, request: str, project: str, write: bool) -> None:
-        request, project = request.strip(), project.strip()
+        request = request.strip()
         if not request:
             raise ApiError("Describe the job first.")
-        if project:
-            p = Path(project).expanduser()
-            if not p.is_absolute() or not p.is_dir():
-                raise ApiError(f"Project folder not found: {project}")
-            project = str(p.resolve())
+        project = self._folder(project)
         if write and not (project and workspace.is_git_repo(project)):
             raise ApiError("Code changes need a project folder that is the root of a git repository.")
         with self._lock:
             # one at a time: stopping kills every agent process this program started
             if self.job and not self.job.done:
                 raise ApiError("The team is already working on a job.", 409)
-            job = self.job = Job(request, project or None, write)
+            job = self.job = Job(request, project, write)
             job.thread = threading.Thread(target=self._work, args=(job,), daemon=True)
             job.thread.start()
 
@@ -284,6 +294,39 @@ class App:
         finally:
             job.done = True
 
+    def ask(self, question: str, project: str, run_id: str | None) -> None:
+        question = question.strip()
+        if not question:
+            raise ApiError("Write a question first.")
+        if run_id is not None:
+            self._get_run(run_id)
+            folder = None  # the leader reads the run's own project
+        else:
+            folder = self._folder(project)
+        with self._lock:
+            if self.question and not self.question.done:
+                raise ApiError("The leader is still answering your last question.", 409)
+            if self.job and self.job.stopping and not self.job.done:
+                raise ApiError("The job is still stopping. Try again in a moment.", 409)
+            q = self.question = Job(question, folder)
+            q.thread = threading.Thread(target=self._answer, args=(q, run_id), daemon=True)
+            q.thread.start()
+
+    def _answer(self, q: Job, run_id: str | None) -> None:
+        try:
+            config = self.load(self.config_path)
+            # no quota query: it takes seconds, and a leader without quota falls back to the next one
+            orch = Orchestrator(config, self.adapters, self.store, Router(config, self.adapters, query_quota=False),
+                                notify=q.log.append)
+            q.attach(orch)
+            orch.ask(q.request, q.project, run_id)
+        except KeyboardInterrupt:
+            pass
+        except Exception as e:
+            q.error = str(e) or type(e).__name__
+        finally:
+            q.done = True
+
     def _running(self) -> Job:
         job = self.job
         if job is None or job.done:
@@ -297,7 +340,12 @@ class App:
         job.decide(approved)
 
     def stop(self) -> None:
-        self._running().stop()
+        """Stopping kills every agent process of this program, so a job and a question stop together."""
+        active = [j for j in (self.job, self.question) if j and not j.done]
+        if not active:
+            raise ApiError("Nothing is running.", 409)
+        for j in active:
+            j.stop()
 
     def decide_note(self, note_id: int, status: str) -> None:
         if status not in ("approved", "rejected"):
@@ -318,11 +366,12 @@ class App:
         return f"Change #{change_id} rejected."
 
     def close(self) -> None:
-        job = self.job
-        if job and not job.done:
-            job.stop()
-            job.thread.join(timeout=20)
-        if not (job and job.thread.is_alive()):  # never close the database under a thread that is still writing
+        active = [j for j in (self.job, self.question) if j and not j.done]
+        for j in active:
+            j.stop()
+        for j in active:
+            j.thread.join(timeout=20)
+        if not any(j.thread.is_alive() for j in active):  # never close the database under a thread that is still writing
             self.store.close()
 
 
@@ -431,6 +480,10 @@ class Handler(BaseHTTPRequestHandler):
         match parts:
             case ["jobs"]:
                 app.start(str(body.get("request") or ""), str(body.get("project") or ""), body.get("write") is True)
+            case ["questions"]:
+                run_id = body.get("run_id")
+                app.ask(str(body.get("question") or ""), str(body.get("project") or ""),
+                        None if run_id is None else str(run_id))
             case ["plan"]:
                 app.decide_plan(str(body.get("run_id")), body.get("approve") is True)
             case ["stop"]:

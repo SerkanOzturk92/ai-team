@@ -101,3 +101,12 @@ def test_opener_per_platform(monkeypatch):
     assert interactive._opener() is not None
     monkeypatch.setattr(interactive.shutil, "which", lambda tool: None)
     assert interactive._opener() is None
+
+
+def test_ask_answers_without_a_plan_and_continues_the_conversation(session):
+    s, out, _ = session(["/ask", "/ask what is this?", "/ask and why?", "/quit"])
+    s.loop()
+    text = "\n".join(out)
+    assert "Usage: /ask" in text and "a fact" in text
+    runs = s.store.list_runs()
+    assert len(runs) == 1 and [m["question"] for m in s.store.messages(runs[0]["id"])] == ["what is this?", "and why?"]

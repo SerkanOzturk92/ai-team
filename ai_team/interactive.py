@@ -22,6 +22,7 @@ from .store import Store
 from . import workspace
 
 HELP = """Commands:
+  /ask QUESTION    ask the leader directly about the project, or about your last job or question (no plan)
   /memo            list draft notes waiting for approval
   /approve 3 4     approve notes (or: /approve all)
   /reject 5        reject notes
@@ -64,6 +65,7 @@ class Session:
         self.store = Store(data_dir())
         self.project: str | None = None
         self.write = False
+        self.last_run: str | None = None  # what /ask refers to
 
     def banner(self) -> None:
         router = Router(self.config, self.adapters)
@@ -111,6 +113,8 @@ class Session:
             return False
         if cmd == "/help":
             self.say(HELP)
+        elif cmd == "/ask":
+            self.ask_leader(rest.strip())
         elif cmd == "/memo":
             drafts = self.store.memos("draft")
             if not drafts:
@@ -161,16 +165,31 @@ class Session:
         elif cmd == "/project":
             path = _clean_path(rest)
             if path in ("", "-"):
-                self.project = None
+                self.project = self.last_run = None
                 self.say("No project folder.")
             elif Path(path).is_dir():
                 self.project = str(Path(path).resolve())
+                self.last_run = None
                 self.say(f"Project folder: {self.project}")
             else:
                 self.say(f"Folder not found: {path}")
         else:
             self.say(f"Unknown command {cmd}. Type /help.")
         return None
+
+    def ask_leader(self, question: str) -> None:
+        if not question:
+            self.say("Usage: /ask QUESTION")
+            return
+        orch = Orchestrator(self.config, self.adapters, self.store,
+                            Router(self.config, self.adapters, query_quota=False), notify=self.say)
+        try:
+            self.say("\n" + orch.ask(question, self.project, self.last_run))
+            self.last_run = orch.run_id
+        except KeyboardInterrupt:
+            self.say("\n⛔ Stopped.")
+        except TeamError as e:
+            self.say(f"\n✖ {e}")
 
     def run_job(self, request: str) -> None:
         if self.project is None:
@@ -203,6 +222,7 @@ class Session:
         except TeamError as e:
             self.say(f"\n✖ {e}")
             return
+        self.last_run = summary.run_id
         if summary.status == "rejected":
             self.say("Plan rejected. Rephrase the job to get a new plan.")
             return

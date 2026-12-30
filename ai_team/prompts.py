@@ -178,6 +178,54 @@ RULES:
 """
 
 
+def question_prompt(question: str, project: str | None, approved: list[str], history: list[tuple[str, str]],
+                    job: str = "") -> str:
+    project_line = (f"Your working directory is the project folder: {project}. Read the files you need to answer; "
+                    "you may NOT change them." if project else "There is no project folder; answer from what is below.")
+    earlier = "\n\n".join(f"USER: {q}\nYOU: {_truncate(a, 4_000)}" for q, a in history[-8:])
+    return f"""You lead an AI team. The user asks you a question. Answer it yourself, directly; this does not
+start any work and no other agent is involved.
+
+{project_line}
+
+APPROVED SHARED FACTS:
+{chr(10).join(f"- {m}" for m in approved) or "(none)"}
+{"" if not job else chr(10) + "THE TEAM JOB THE QUESTION IS ABOUT:" + chr(10) + job + chr(10)}{
+"" if not earlier else chr(10) + "THE CONVERSATION SO FAR:" + chr(10) + earlier + chr(10)}
+THE USER'S QUESTION:
+{question}
+
+RULES:
+- Markdown. The answer first, then only the detail it needs. Name the files you rely on.
+- Say what you did not find or could not verify; do not guess.
+- If the user wants work done (changes, a full review), say that it should be started as a job.
+- Write in the same language as the question.
+"""
+
+
+def job_context(run, tasks, outputs: dict[str, str], report: str, changes) -> str:
+    """What the leader needs to know about a job to answer questions about it."""
+    parts = [f"Request: {run['request']}", f"Status: {run['status']}"]
+    try:
+        plan = json.loads(run["plan_json"] or "{}")
+    except ValueError:
+        plan = {}
+    planned = {t["id"]: t for t in plan.get("tasks", [])}
+    if plan:
+        parts.append(f"Plan: {plan.get('summary', '')}")
+    for t in tasks:
+        p = planned.get(t["id"], {})
+        parts.append(f"- Task {t['id']}: {t['title']} | {t['status']} | worker: {t['worker'] or p.get('worker') or '?'}"
+                     f" | {p.get('rationale', '')}" + (f" | error: {t['error'][:300]}" if t["error"] else "")
+                     + ("" if report else f"\n  Instructions: {_truncate(p.get('instructions', ''), 1_500)}"))
+    parts += [f"- Code change #{c['id']} ({c['status']}): {c['stat']}" for c in changes]
+    if report:
+        parts.append("Final report:\n" + _truncate(report, 20_000))
+    else:
+        parts += [f"Output of {tid}:\n{_truncate(text, 4_000)}" for tid, text in outputs.items()]
+    return "\n".join(parts)
+
+
 def plan_to_json(plan: Plan) -> str:
     return json.dumps({"summary": plan.summary, "tasks": [t.__dict__ for t in plan.tasks]},
                       ensure_ascii=False, indent=2)
