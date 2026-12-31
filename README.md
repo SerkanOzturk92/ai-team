@@ -43,12 +43,15 @@ provider's terms before automating its CLI.
 1. Download `ai-team-<version>-windows-x64.zip` from
    [Releases](https://github.com/SerkanOzturk92/ai-team/releases) and unzip it.
 2. Run `powershell -ExecutionPolicy Bypass -File install.ps1` in that folder.
+3. Choose how you want to use it: **App** (a window with buttons) or **Terminal**
+   (text only, no browser). `-Mode App` or `-Mode Terminal` skips the question.
 
 This installs (or updates) ai-team in `%LOCALAPPDATA%\Programs\ai-team`, puts an
 **AI Team** shortcut with its icon on the desktop, adds the folder to your user
-PATH and registers the shared-memo server in Antigravity. Double-click the
-shortcut to open the app window. `ai-team --version` shows the installed
-version.
+PATH and registers the shared-memo server in Antigravity. The shortcut opens the
+version you chose. Both are always installed: `ai-team` starts the terminal
+version and `ai-team ui` the app. To change the shortcut, run `install.ps1`
+again. `ai-team --version` shows the installed version.
 
 ### From source
 
