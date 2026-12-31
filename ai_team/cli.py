@@ -5,13 +5,15 @@ import argparse
 import sys
 from pathlib import Path
 
-from .adapters import default_adapters
+from . import __version__
+from .adapters import AntigravityAdapter, default_adapters
 from .config import ConfigError, data_dir, load_config
 from .orchestrator import Orchestrator, TeamError
 from .plan import Plan
 from .router import Router
 from .skills import discover_skills
 from .store import Store
+from .workspace import WorkspaceError, apply_change, describe_change, is_git_repo, reject_change
 
 
 def _utf8() -> None:
@@ -26,11 +28,12 @@ def format_plan(plan: Plan, router: Router) -> str:
         lines.append(f"Step {n}{' (parallel)' if len(layer) > 1 else ''}:")
         for tid in layer:
             t = next(x for x in plan.tasks if x.id == tid)
-            order, why = router.select(t.capability, t.worker)
+            order, why = router.select(t.capability, t.worker, writes=t.writes)
             worker = order[0].label if order else "— (no suitable worker)"
             deps = f" ← {', '.join(t.depends_on)}" if t.depends_on else ""
             skills = f" | skills: {', '.join(t.skills)}" if t.skills else ""
-            lines.append(f"  • {t.id} [{t.role}] {t.title}{deps}")
+            writes = " ✏ changes code (isolated worktree, your approval before it reaches the project)" if t.writes else ""
+            lines.append(f"  • {t.id} [{t.role}] {t.title}{deps}{writes}")
             lines.append(f"      model: {worker} — {t.rationale or why}{skills}")
     return "\n".join(lines)
 
@@ -43,9 +46,15 @@ def cmd_doctor(args) -> int:
         st = a.status(check_login=args.check)
         mark = "✅" if st.installed and st.logged_in is not False else "❌"
         print(f"  {mark} {name:7} {st.detail}")
+        if st.installed and getattr(a, "supported", True):
+            memo = "yes" if a.memo_tools() else "no" + (" (run: ai-team mcp install)" if name == "agy" else "")
+            print(f"       shared-memo tools: {memo}")
         quota = a.quota() if st.installed else None
         for group, percent in (quota or {}).items():
             print(f"       quota: {group}: {percent:.0f}% left")
+    from .mcp_server import health_check
+    ok, detail = health_check()
+    print(f"\nShared-memo MCP server: {'✅ ok' if ok else '❌ ' + detail}")
     router = Router(config, adapters)
     print("\nWorkers (subscription + model):")
     for s in router.states.values():
@@ -73,8 +82,11 @@ def cmd_run(args) -> int:
             print(f"Project folder not found: {p}", file=sys.stderr)
             return 2
         project = str(p)
+    if args.write and not (project and is_git_repo(project)):
+        print("--write needs --project pointing to the root of a git repository.", file=sys.stderr)
+        return 2
     with Store(data_dir()) as store:
-        orch = Orchestrator(config, default_adapters(), store)
+        orch = Orchestrator(config, default_adapters(), store, allow_writes=args.write)
 
         def approve(plan: Plan) -> bool:
             print("\n" + format_plan(plan, orch.router) + "\n")
@@ -101,7 +113,38 @@ def cmd_run(args) -> int:
         drafts = store.memos("draft", run=summary.run_id)
         if drafts:
             print(f"{len(drafts)} draft memo(s) awaiting approval: ai-team memo list")
+        for cid in summary.changes:
+            print("\nProposed code change:\n  " + describe_change(store.get_change(cid)))
+        if summary.changes:
+            print("Review: ai-team changes show ID · apply: ai-team changes apply ID · reject: ai-team changes reject ID")
     return 0 if summary.status in ("completed", "rejected") else 1
+
+
+def cmd_ask(args) -> int:
+    """A question to the leader: answered directly, without a plan or other agents."""
+    config = load_config(args.config)
+    question = " ".join(args.question).strip()
+    if not question:
+        print("The question is empty.", file=sys.stderr)
+        return 2
+    project = str(Path(args.project).resolve()) if args.project else None
+    if project and not Path(project).is_dir():
+        print(f"Project folder not found: {project}", file=sys.stderr)
+        return 2
+    with Store(data_dir()) as store:
+        adapters = default_adapters()
+        orch = Orchestrator(config, adapters, store, Router(config, adapters, query_quota=False),
+                            notify=lambda m: print(m, file=sys.stderr))
+        try:
+            print(orch.ask(question, project, args.run, args.act))
+        except KeyboardInterrupt:
+            print("\n⛔ Stopped.", file=sys.stderr)
+            return 130
+        except TeamError as e:
+            print(f"✖ {e}", file=sys.stderr)
+            return 1
+        print(f"\nFollow up: ai-team ask --run {orch.run_id} \"...\"", file=sys.stderr)
+    return 0
 
 
 def cmd_history(args) -> int:
@@ -119,11 +162,59 @@ def cmd_history(args) -> int:
         for t in store.tasks(r["id"]):
             print(f"  {t['id']:14} {t['status']:9} {t['worker'] or '-':20} {t['title']}"
                   + (f"\n      error: {t['error'][:200]}" if t["error"] else ""))
+        for m in store.messages(r["id"]):
+            print(f"\nQ: {m['question']}\nA: {m['answer'] or m['error'] or '(no answer)'}")
         if args.events:
             print("\nEvents:")
             for e in store.events(r["id"]):
                 print(f"  {e['at']} {e['kind']:18} {e['data'][:200]}")
     return 0
+
+
+def _since(iso: str | None) -> str:
+    if not iso:
+        return ""
+    from datetime import datetime, timezone
+    seconds = int((datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds())
+    m, s = divmod(max(seconds, 0), 60)
+    return f"{m}m {s:02d}s" if m else f"{s}s"
+
+
+def cmd_status(args) -> int:
+    """Live status of a run (the latest one by default), readable from another terminal."""
+    with Store(data_dir()) as store:
+        runs = [store.get_run(args.run)] if args.run else store.list_runs(1)
+        if not runs or runs[0] is None:
+            print("No runs yet." if not args.run else "Run not found.")
+            return 1
+        r = runs[0]
+        marks = {"done": "✅", "running": "⏳", "pending": "·", "failed": "✖", "skipped": "⏭", "cancelled": "⛔"}
+        print(f"{r['id']} — {r['status']} (started {_since(r['created_at'])} ago)")
+        print(r["request"][:100] + "\n")
+        for t in store.tasks(r["id"]):
+            took = (f"running for {_since(t['started_at'])}" if t["status"] == "running"
+                    else "" if not t["finished_at"] else "finished")
+            print(f"  {marks.get(t['status'], '?')} {t['id']:16} {t['status']:9} {t['worker'] or '-':20} {took}")
+        notes = store.memos(run=r["id"])
+        print(f"\n📝 {len(notes)} note(s) in the shared memo for this run")
+        for m in notes[-args.notes:]:
+            print(f"   {m['source_task'] or '?'}: {' '.join(m['content'].split())[:120]}")
+        if r["report_path"]:
+            print(f"\nReport: {r['report_path']}")
+    return 0
+
+
+def cmd_watch(args) -> int:
+    """Full-screen live dashboard of a run, redrawn until it finishes."""
+    from .watch import watch
+    with Store(data_dir()) as store:
+        return watch(store, args.run, interval=args.interval, once=args.once)
+
+
+def cmd_ui(args) -> int:
+    """The app in a browser window, served from this computer only."""
+    from .web import serve
+    return serve(args.config, port=args.port, open_window=not args.no_open)
 
 
 def cmd_memo(args) -> int:
@@ -151,6 +242,51 @@ def cmd_memo(args) -> int:
     return 0
 
 
+def cmd_changes(args) -> int:
+    with Store(data_dir()) as store:
+        if args.action == "list":
+            rows = store.changes(None if args.all else "proposed")
+            if not rows:
+                print("No proposed code changes." + ("" if args.all else " (--all shows decided ones)"))
+            for c in rows:
+                print(describe_change(c))
+            return 0
+        if args.id is None:
+            print(f"Usage: ai-team changes {args.action} ID", file=sys.stderr)
+            return 2
+        c = store.get_change(args.id)
+        if c is None:
+            print(f"Change #{args.id} not found.", file=sys.stderr)
+            return 1
+        if args.action == "show":
+            print(describe_change(c) + "\n")
+            sys.stdout.write(Path(c["patch_path"]).read_text(encoding="utf-8", errors="replace"))
+            return 0
+        if args.action == "reject":
+            ok = reject_change(store, args.id)
+            print(f"Change #{args.id} rejected." if ok else f"Change #{args.id} is already {c['status']}.")
+            return 0 if ok else 1
+        try:
+            print(apply_change(store, args.id))
+        except WorkspaceError as e:
+            print(f"✖ {e}", file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_mcp(args) -> int:
+    if args.action == "serve":
+        from .mcp_server import main as serve
+        serve()
+        return 0
+    agy = AntigravityAdapter()
+    ok, message = agy.register_memo_server() if args.action == "install" else agy.unregister_memo_server()
+    print(message or ("done" if ok else "failed"))
+    if ok and args.action == "install":
+        print("Antigravity agents can now use the shared-memo tools. Undo with: ai-team mcp uninstall")
+    return 0 if ok else 1
+
+
 def cmd_skills(args) -> int:
     config = load_config(args.config)
     for s in discover_skills(config.skill_dirs).values():
@@ -159,10 +295,12 @@ def cmd_skills(args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="ai-team", description="A multi-model agent team built from your own AI subscriptions.")
+    p = argparse.ArgumentParser(prog="ai-team", description="A multi-model agent team built from your own AI subscriptions. "
+                                "Run without a command for interactive mode.")
+    p.add_argument("--version", action="version", version=f"ai-team {__version__}")
     p.add_argument("--config", type=Path,
                    help="team TOML file (default: ./team.local.toml, ~/.ai-team/team.toml, built-in)")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command")  # no command = interactive mode
 
     d = sub.add_parser("doctor", help="installed CLIs, logins, quotas and workers")
     d.add_argument("--check", action="store_true", help="send a tiny test request to each CLI")
@@ -173,7 +311,19 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--project", help="project folder the agents may read")
     r.add_argument("--yes", action="store_true", help="approve the plan without asking")
     r.add_argument("--plan-only", action="store_true", help="show the plan, do not run it")
+    r.add_argument("--write", action="store_true",
+                   help="allow code changes: writing agents work in isolated git worktrees and you apply "
+                        "their patches afterwards (needs --project at a git repository root)")
     r.set_defaults(func=cmd_run)
+
+    a = sub.add_parser("ask", help="ask the leader about a project or a past job, without a plan (read-only unless --act)")
+    a.add_argument("question", nargs="+")
+    a.add_argument("--act", action="store_true",
+                   help="let the leader run commands and create, change or delete files directly in the project")
+    where = a.add_mutually_exclusive_group()
+    where.add_argument("--project", help="project folder the leader may read")
+    where.add_argument("--run", help="ask about this job, or continue this conversation")
+    a.set_defaults(func=cmd_ask)
 
     h = sub.add_parser("history", help="past runs")
     h.add_argument("run", nargs="?")
@@ -181,11 +331,37 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--limit", type=int, default=20)
     h.set_defaults(func=cmd_history)
 
+    st = sub.add_parser("status", help="live status of the latest (or a given) run")
+    st.add_argument("run", nargs="?")
+    st.add_argument("--notes", type=int, default=5, help="how many of the newest notes to show")
+    st.set_defaults(func=cmd_status)
+
+    w = sub.add_parser("watch", help="live dashboard of the latest (or a given) run, in the terminal")
+    w.add_argument("run", nargs="?")
+    w.add_argument("--interval", type=float, default=0.5, help="seconds between redraws")
+    w.add_argument("--once", action="store_true", help="print one plain frame and exit")
+    w.set_defaults(func=cmd_watch)
+
+    u = sub.add_parser("ui", help="open the app window (runs in your browser, served from this computer only)")
+    u.add_argument("--port", type=int, help="fixed port (default: 8787, or any free one)")
+    u.add_argument("--no-open", action="store_true", help="only print the address, do not open a window")
+    u.set_defaults(func=cmd_ui)
+
     m = sub.add_parser("memo", help="shared memory: list | approve ID.. | reject ID.. | add TEXT")
     m.add_argument("action", choices=["list", "approve", "reject", "add"])
     m.add_argument("value", nargs="*")
     m.add_argument("--all", action="store_true")
     m.set_defaults(func=cmd_memo)
+
+    ch = sub.add_parser("changes", help="code changes proposed by writing agents: list | show ID | apply ID | reject ID")
+    ch.add_argument("action", choices=["list", "show", "apply", "reject"])
+    ch.add_argument("id", nargs="?", type=int)
+    ch.add_argument("--all", action="store_true", help="also list applied and rejected changes")
+    ch.set_defaults(func=cmd_changes)
+
+    mc = sub.add_parser("mcp", help="shared-memo MCP server: serve | install (register in agy) | uninstall")
+    mc.add_argument("action", choices=["serve", "install", "uninstall"])
+    mc.set_defaults(func=cmd_mcp)
 
     s = sub.add_parser("skills", help="list shared skills")
     s.set_defaults(func=cmd_skills)
@@ -195,6 +371,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     _utf8()
     args = build_parser().parse_args(argv)
+    if args.command is None:
+        from .interactive import main as interactive
+        return interactive(args.config)
     try:
         return int(args.func(args))
     except ConfigError as e:

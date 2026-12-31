@@ -14,12 +14,17 @@ from ai_team.store import Store
 class FakeAdapter:
     """Mimics an adapter without calling a real CLI."""
 
-    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0):
+    def __init__(self, name: str, respond=None, installed=True, quota=None, delay=0.0, memo=False,
+                 can_write=False, on_run=None, can_act=False):
         self.name = name
+        self.can_write = can_write
+        self.can_act = can_act
+        self.on_run = on_run  # on_run(workdir, prompt, read_only): e.g. edit files like a writing agent
         self.respond = respond or (lambda prompt, model, schema: RunResult(True, f"{name}:{model} output"))
         self._installed = installed
         self._quota = quota
         self.delay = delay
+        self.memo = memo
         self.calls: list[dict] = []
         self.concurrent = 0
         self.max_concurrent = 0
@@ -31,13 +36,21 @@ class FakeAdapter:
     def quota(self):
         return self._quota
 
-    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900):
+    def memo_tools(self):
+        return self.memo
+
+    def run(self, prompt, model, workdir, read_only=True, schema=None, timeout_s=900, memo_env=None, commands=False):
         with self._lock:
             self.concurrent += 1
             self.max_concurrent = max(self.max_concurrent, self.concurrent)
-            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only})
+            self.calls.append({"prompt": prompt, "model": model, "schema": schema, "read_only": read_only, "commands": commands,
+                               "memo_env": memo_env, "workdir": Path(workdir)})
         try:
             time.sleep(self.delay)
+            if self.on_run is not None and schema is None:
+                result = self.on_run(Path(workdir), prompt, read_only)
+                if result is not None:
+                    return result
             return self.respond(prompt, model, schema)
         finally:
             with self._lock:

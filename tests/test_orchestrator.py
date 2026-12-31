@@ -136,3 +136,97 @@ def test_adapter_exception_falls_back_to_next_worker(config, store):
     summary = orch.run("job")
     assert summary.status == "completed"
     assert store.tasks(summary.run_id)[0]["worker"] == "b"
+
+
+def test_memo_tools_get_run_context_and_prompt(config, store, monkeypatch):
+    monkeypatch.setattr(Orchestrator, "memo_health_check", staticmethod(lambda: (True, "ok")))
+    orch, x, y = _setup(config, store, _plan(_t("code", "a"), _t("analysis", "b", capability="analysis")))
+    x.memo = True  # x supports the memo tools, y does not
+    summary = orch.run("job")
+    assert summary.status == "completed"
+    code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
+    env = code["memo_env"]
+    assert env["AI_TEAM_RUN_ID"] == summary.run_id and env["AI_TEAM_TASK_ID"] == "code" and env["AI_TEAM_WORKER_ID"] == "a"
+    assert env["AI_TEAM_HOME"] == str(store.root.resolve())
+    assert "memo_write" in code["prompt"] and "## MEMO' heading" not in code["prompt"]
+    analysis = next(c for c in _task_calls(y) if "YOUR TASK (analysis)" in c["prompt"])
+    assert analysis["memo_env"] is None and "'## MEMO' heading" in analysis["prompt"]
+    leader_calls = [c for c in x.calls if c["schema"] is not None or c["prompt"].startswith(SYNTHESIS)]
+    assert all(c["memo_env"] is None for c in leader_calls)
+
+
+def test_memo_section_does_not_duplicate_notes_written_via_mcp(config, store):
+    def respond(p, m, s):
+        rid = store.list_runs(1)[0]["id"]
+        store.add_memo("Uses PostgreSQL", "draft", rid, "code", "a")  # as if written through MCP
+        return RunResult(True, "done\n\n## MEMO\n- Uses PostgreSQL\n- Has no cache")
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")), x_behaviour=respond)
+    summary = orch.run("job")
+    assert sorted(m["content"] for m in store.memos(run=summary.run_id)) == ["Has no cache", "Uses PostgreSQL"]
+
+
+def test_broken_memo_server_falls_back_to_memo_section(config, store, monkeypatch):
+    monkeypatch.setattr(Orchestrator, "memo_health_check", staticmethod(lambda: (False, "boom")))
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")))
+    x.memo = True
+    messages = []
+    orch.notify = messages.append
+    assert orch.run("job").status == "completed"
+    code = next(c for c in _task_calls(x) if "YOUR TASK (code)" in c["prompt"])
+    assert code["memo_env"] is None and "'## MEMO' heading" in code["prompt"]
+    assert any("Shared-memo tools disabled: boom" in m for m in messages)
+
+
+def test_live_progress_shows_status_lines_and_new_notes(config, store):
+    def slow_with_note(p, m, s):
+        rid = store.list_runs(1)[0]["id"]
+        store.add_memo("Found the save system", "draft", rid, "code", "a")  # as if written through MCP
+        import time
+        time.sleep(0.8)
+        return RunResult(True, "done")
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a"), _t("review", "b", ["code"])), x_behaviour=slow_with_note)
+    orch.heartbeat_s = 0.3
+    messages = []
+    orch.notify = messages.append
+    assert orch.run("job").status == "completed"
+    assert any(m.startswith("⏳ working: code (") and "waiting: review" in m for m in messages)
+    assert any("📝 code: Found the save system" in m for m in messages)
+
+
+def test_leader_calls_show_a_heartbeat(config, store):
+    def slow_plan(p, m, s):
+        import time
+        time.sleep(0.8)
+        return RunResult(True, "{}", _plan(_t("code", "a")))
+
+    orch, x, _ = _setup(config, store, _plan(_t("code", "a")))
+    x.respond = lambda p, m, s: slow_plan(p, m, s) if s is not None else RunResult(True, "out")
+    orch.heartbeat_s = 0.3
+    messages = []
+    orch.notify = messages.append
+    orch.run("job")
+    assert any(m.strip().startswith("⏳ leader planning ·") for m in messages)
+
+
+def test_emergency_stop_does_not_fall_back_to_the_next_model(config, store):
+    from ai_team.adapters import processes_stopped, stop_all_processes
+
+    def killed_by_stop(p, m, s):
+        stop_all_processes()  # what Ctrl+C does while this agent is running
+        return RunResult(False, "", error="empty output")
+
+    orch, x, y = _setup(config, store, _plan(_t("code", "a"), _t("review", "b", ["code"])),
+                        x_behaviour=killed_by_stop)
+    try:
+        summary = orch.run("job")
+        assert not _task_calls(y)  # neither the fallback model nor the dependent task started
+        assert {t["id"]: t["status"] for t in store.tasks(summary.run_id)} == {"code": "cancelled",
+                                                                                 "review": "skipped"}
+        assert processes_stopped()
+        fresh, _, _ = _setup(config, store, _plan(_t("code", "a")))
+        assert fresh.run("next job").status == "completed"  # a new run starts agents again
+    finally:
+        from ai_team.adapters import allow_processes
+        allow_processes()

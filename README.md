@@ -39,6 +39,23 @@ provider's terms before automating its CLI.
 
 ## Install
 
+### Windows app (no Python needed)
+
+1. Download `ai-team-<version>-windows-x64.zip` from
+   [Releases](https://github.com/SerkanOzturk92/ai-team/releases) and unzip it.
+2. Run `powershell -ExecutionPolicy Bypass -File install.ps1` in that folder.
+3. Choose how you want to use it: **App** (a window with buttons) or **Terminal**
+   (text only, no browser). `-Mode App` or `-Mode Terminal` skips the question.
+
+This installs (or updates) ai-team in `%LOCALAPPDATA%\Programs\ai-team`, puts an
+**AI Team** shortcut with its icon on the desktop, adds the folder to your user
+PATH and registers the shared-memo server in Antigravity. The shortcut opens the
+version you chose. Both are always installed: `ai-team` starts the terminal
+version and `ai-team ui` the app. To change the shortcut, run `install.ps1`
+again. `ai-team --version` shows the installed version.
+
+### From source
+
 ```bash
 git clone https://github.com/SerkanOzturk92/ai-team
 cd ai-team
@@ -50,16 +67,61 @@ Python 3.11+. No runtime dependencies.
 
 ## Usage
 
+### App window
+
+```bash
+ai-team ui
+```
+
+Opens the app on Windows, macOS and Linux: give the team a job, approve the plan,
+watch each agent work, read the report, and decide on notes and code changes.
+It is a local web page, so there is nothing else to install: with Chrome, Edge,
+Brave or Chromium it opens as its own window, otherwise as a tab in your default browser.
+
+- It listens on `127.0.0.1` only, and every request needs the key in the address
+  it prints. Do not share that address.
+- Choose **Question to the leader** to ask instead of starting a job. The leader reads the project
+  and answers; with a job open, the question is about that job, even while it waits for approval.
+- The leader only reads, unless you tick **Allow terminal and file changes** (`ai-team ask --act`, `/act on`).
+  Then it can run commands and create, change or delete files **directly in the project**, not in a worktree.
+  This needs Claude Code as the leader; its `auto` permission mode checks each action and can refuse one.
+- One job runs at a time. Closing the window does not stop a job; the **Quit**
+  button or `Ctrl+C` in the terminal does.
+- On a remote machine: `ai-team ui --no-open --port 8787` there,
+  `ssh -L 8787:127.0.0.1:8787 user@host` here, then open the printed address.
+
+### Interactive mode
+
+Run `ai-team` without a command. It shows which subscriptions are ready and how
+much quota is left, then asks for a job, shows the plan for your approval, runs
+it and offers to open the report. Commands inside: `/ask QUESTION`, `/memo`, `/approve 3 4`
+(or `/approve all`), `/reject`, `/history`, `/project PATH`, `/write on|off`,
+`/changes`, `/diff ID`, `/apply ID`, `/discard ID`, `/help`, `/quit`.
+While agents work, a status line appears every 20 seconds and each note an
+agent writes to the shared memo is shown as it arrives. `Ctrl+C` stops all running agents and returns to the prompt.
+
+### Commands
+
 ```bash
 ai-team run "Review this project and write an improvement report" --project ./my-project
 ai-team run "..." --plan-only    # only show the plan and the model choices
 ai-team run "..." --yes          # start without asking for plan approval
+ai-team run "Add input validation" --project ./my-repo --write   # allow code changes (see below)
+ai-team ask "How does login work?" --project ./my-project   # the leader answers directly, no plan
+ai-team ask "Why did the review task fail?" --run <id>      # about a past job, or a follow-up
+ai-team changes                  # code changes waiting for your decision
+ai-team changes show 7           # the diff
+ai-team changes apply 7          # apply it to the project (not committed)
+ai-team changes reject 7
 ai-team history                  # past runs
+ai-team status                   # live status of the latest run (from another terminal)
+ai-team watch                    # live dashboard: progress bar, each agent's state, recent events, notes
 ai-team history <id> --events    # which task ran on which model, why, how long
 ai-team memo list                # draft notes written by agents
 ai-team memo approve 3 4         # promote notes to the permanent shared memory
 ai-team memo add "The project uses Godot 4.7"
 ai-team skills                   # shared skills
+ai-team mcp install              # once: let Antigravity agents use the shared-memo tools
 ```
 
 A run's outputs and report are stored under `~/.ai-team/runs/<id>/`. The
@@ -94,25 +156,68 @@ Unknown quota stays "unknown"; it is never estimated.
 
 ## Shared memo and skills
 
-- Agents write lasting findings in a `## MEMO` section at the end of their
-  output. These are stored as **drafts** and shown to later agents in the same
-  run, marked as unverified. They join the permanent shared memory only after
-  you approve them (`memo approve`).
+Agents share a memo **while they work** through a small local MCP server
+(`ai_team/mcp_server.py`, stdlib only) with four tools:
+
+| Tool | What it does |
+|---|---|
+| `memo_read(query?, limit?)` | approved facts plus this run's draft notes |
+| `memo_write(content)` | add one finding as a draft, visible to parallel agents at once |
+| `skill_list()` / `skill_get(name)` | the shared skills |
+
+- **Claude Code** gets the server per run (`--mcp-config`, `--strict-mcp-config`)
+  and only these tools are allowed besides `Read`, `Glob` and `Grep`.
+- **Antigravity** only supports a global MCP configuration, so the server is
+  registered once with `ai-team mcp install` (undo: `ai-team mcp uninstall`).
+  The run context (run, task, worker) reaches it through environment
+  variables, and each run allows the memo tools with session-only rules
+  (`--settings`); your own agy settings are not changed.
+- Agents without the tools (for example before `ai-team mcp install`) fall back
+  to a `## MEMO` section at the end of their output; notes already written
+  through the tools are not duplicated.
+- Every note is a **draft** tied to its run, task and worker, and is marked
+  unverified for other agents. It joins the permanent shared memory only after
+  you approve it (`memo approve`).
 - Skills are folders with an Agent Skills `SKILL.md`. By default
   `~/.claude/skills` and `~/.ai-team/skills` are read. The leader picks the
   relevant skills per task and their content is added to that agent's
   instructions, so a skill works the same on every model.
 
+## Code changes (opt-in)
+
+By default every agent is read-only. With `--write` (or `/write on` in the
+interactive mode) and a project folder that is the root of a git repository,
+the leader may mark tasks as **writing** tasks (✏ in the plan):
+
+1. A writing task runs in its own **git worktree**: an isolated checkout of the
+   project's last commit on a temporary `ai-team/<run>/<task>` branch, under
+   `~/.ai-team/runs/<id>/worktrees/`. Your project folder is not touched.
+2. The agent can edit and create files there, but **cannot run commands**
+   (no shell, no builds, no tests).
+3. A task that depends on a writing task (for example a review) works on that
+   task's code and gets its diff. A writing task may continue from one earlier
+   writing task; the result is one combined change.
+4. When the run ends, each change is saved as a patch with its SHA-256 and
+   shown to you. Nothing reaches the project until you apply it. Applying
+   checks that the patch still has the recorded hash and still applies cleanly,
+   then changes the working tree **without committing**: review with `git diff`
+   and commit yourself. The worktrees and branches are removed after the run.
+
+Only workers whose CLI keeps file edits inside the working directory can write.
+Today that is Claude Code (`Read`, `Glob`, `Grep`, `Edit`, `Write` with
+`acceptEdits`; no `Bash`). In a test, Antigravity's `accept-edits` mode also
+wrote outside its workspace, so Antigravity agents stay read-only (`plan`
+mode) and the router never gives them a writing task. Repository hooks never
+run during ai-team's own git operations.
+
 ## Safety (current version)
 
-- Agents run **read-only**. Claude gets only the `Read`, `Glob` and `Grep`
-  tools, and Antigravity runs in `plan` mode. They cannot change files or run
-  commands.
+- Without `--write`, agents run **read-only**: Claude gets only `Read`, `Glob`
+  and `Grep` (plus the memo tools), Antigravity and Copilot run in `plan` mode.
+- With `--write`, edits stay in isolated worktrees until you apply a patch
+  (see above). No agent can run commands.
 - The plan is shown to you and needs your approval before anything runs.
 - `Ctrl+C` kills every agent process and the run is recorded as `cancelled`.
-
-Write access (with git worktree isolation and per-operation approval) is on the
-roadmap; see [ROADMAP.md](ROADMAP.md).
 
 ## Tests
 
@@ -120,7 +225,21 @@ roadmap; see [ROADMAP.md](ROADMAP.md).
 pytest
 ```
 
-The tests use fake adapters; they never call a real CLI.
+The tests use fake adapters; they never call a real CLI. CI runs them on
+Windows and Linux with Python 3.11 and 3.12.
+
+## Building and releasing
+
+```powershell
+pip install pyinstaller
+powershell -ExecutionPolicy Bypass -File scripts\build.ps1     # dist\ai-team\ + dist\ai-team-<version>-windows-x64.zip
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # install the fresh build locally
+```
+
+The version lives in one place, `ai_team/__init__.py`. To release, bump it,
+merge to `main` and push a matching tag (`git tag v0.2.0 && git push --tags`).
+The `release` workflow then tests, builds the zip and publishes a GitHub
+Release.
 
 ## Licence
 
