@@ -29,6 +29,7 @@ Leader synthesises → report.md
 |---|---|---|
 | Claude Pro/Max | `claude` (Claude Code) | ✅ works |
 | Google AI / Antigravity | `agy` (Antigravity CLI): Gemini 4 plus the Claude models on the Antigravity quota | ✅ works, remaining quota is read |
+| GitHub Copilot | `copilot` | ✅ works, remaining quota is not exposed by the CLI |
 | ChatGPT | `codex` | ⏳ adapter stub, not tested yet |
 | Gemini CLI (`gemini`) | — | ❌ personal Google login is no longer supported; Gemini is used through Antigravity |
 
@@ -212,7 +213,7 @@ run during ai-team's own git operations.
 ## Safety (current version)
 
 - Without `--write`, agents run **read-only**: Claude gets only `Read`, `Glob`
-  and `Grep` (plus the memo tools), Antigravity runs in `plan` mode.
+  and `Grep` (plus the memo tools), Antigravity and Copilot run in `plan` mode.
 - With `--write`, edits stay in isolated worktrees until you apply a patch
   (see above). No agent can run commands.
 - The plan is shown to you and needs your approval before anything runs.

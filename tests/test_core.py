@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ai_team.adapters import AntigravityAdapter, ClaudeAdapter, _run, parse_quota
+from ai_team.adapters import AntigravityAdapter, ClaudeAdapter, CopilotAdapter, _run, parse_quota
 from ai_team.config import ConfigError, load_config, parse_config
 from ai_team.plan import PlanError, parse_plan
 from ai_team.router import Router
@@ -157,6 +157,50 @@ def test_agy_adapter_success_and_plan_mode(tmp_path):
     assert r.ok and r.text == "answer"
     assert seen["cmd"][seen["cmd"].index("--mode") + 1] == "plan"
     assert seen["cmd"][-2:] == ["-p", "p"]
+
+
+def test_copilot_adapter_parses_jsonl_and_plan_mode(tmp_path):
+    seen = {}
+    output = "\n".join([
+        '{"type":"session.start","data":{}}',
+        '{"type":"assistant.message","data":{"content":"COPILOT_ANSWER"}}',
+        '{"type":"result","exitCode":0,"usage":{"premiumRequests":1}}',
+    ])
+
+    def runner(cmd, stdin, cwd, timeout):
+        seen["cmd"] = cmd
+        return _cp(output)
+
+    r = CopilotAdapter(runner, binary="copilot").run("p", "auto", tmp_path)
+    assert r.ok and r.text == "COPILOT_ANSWER"
+    assert r.usage == {"premiumRequests": 1}
+    assert seen["cmd"][seen["cmd"].index("--mode") + 1] == "plan"
+    assert seen["cmd"][seen["cmd"].index("-p") + 1] == "p"
+
+
+def test_copilot_adapter_handles_nonzero_result(tmp_path):
+    output = '{"type":"result","exitCode":1,"usage":{}}\n'
+    r = CopilotAdapter(lambda *a: _cp(output, stderr="authentication failed"), binary="copilot").run(
+        "p", "auto", tmp_path
+    )
+    assert not r.ok
+    assert "authentication failed" in r.error
+
+
+def test_copilot_stays_read_only_without_memo_tools(tmp_path):
+    calls = []
+    a = CopilotAdapter(lambda *args: calls.append(args), binary="copilot")
+    assert not a.can_write and not a.memo_tools()
+    r = a.run("p", "auto", tmp_path, read_only=False, memo_env=None)
+    assert not r.ok and "read-only" in r.error and not calls
+
+
+def test_every_default_adapter_implements_the_interface():
+    import inspect
+    from ai_team.adapters import default_adapters
+    for name, a in default_adapters().items():
+        assert isinstance(a.can_write, bool) and callable(a.memo_tools), name
+        assert "memo_env" in inspect.signature(a.run).parameters, name
 
 
 def test_agy_long_prompt_goes_to_own_folder_and_is_deleted(tmp_path, monkeypatch):
